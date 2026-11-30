@@ -1,12 +1,17 @@
 import os
 import re
 import time
+import requests
 import pdfplumber
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
+# 1. Configurações de Acesso
 # Lista de instituições (iniciando com a Pelegrino Cipriani - 96)
 CODIGOS_INSTITUICOES = [96]
+
+# Endpoint seguro do Google Apps Script (injetado via GitHub Secrets)
+URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
 
 PASTA_PDFS = "documentos_pdf_oficiais"
 os.makedirs(PASTA_PDFS, exist_ok=True)
@@ -58,7 +63,6 @@ with sync_playwright() as p:
                     btn_pdf.first.click()
                 pdf_page = new_page_info.value
                 pdf_page.wait_for_load_state("networkidle")
-                # Se abriu o visualizador de PDF na aba
                 pdf_bytes = pdf_page.content()
                 with open(caminho_pdf, "wb") as f:
                     f.write(pdf_bytes.encode('utf-8'))
@@ -73,10 +77,9 @@ with sync_playwright() as p:
                         if not texto:
                             continue
                         
-                        # Processa as linhas do PDF
                         linhas = [l.strip() for l in texto.splitlines() if l.strip()]
                         for l in linhas:
-                            # Filtra cabeçalhos repetitivos do relatório
+                            # Ignora cabeçalhos genéricos
                             if any(termo in l.upper() for termo in ["CONSELHO ESTADUAL DE EDUCAÇÃO", "SISTEMA INTEGRADO", "RELATÓRIO DE ATOS"]):
                                 continue
                             
@@ -94,9 +97,23 @@ with sync_playwright() as p:
 
     browser.close()
 
-# Gravação da base auditada
+# 2. ENVIO AUTOMÁTICO PARA O GOOGLE DOCS ONLINE
 if dados_finais:
+    # Salva também cópia local de segurança
     df = pd.DataFrame(dados_finais)
-    arquivo_excel = "Atos_Extraidos_Direto_Do_PDF.xlsx"
-    df.to_excel(arquivo_excel, index=False)
-    print(f"\n🎉 Processamento concluído com segurança documental! Gerado: {arquivo_excel}")
+    df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
+    
+    if URL_WEBHOOK_DOCS and URL_WEBHOOK_DOCS.startswith("http"):
+        print("\n☁️ Enviando dados extraídos para o Google Docs online...")
+        try:
+            payload = {
+                "instituicoes": CODIGOS_INSTITUICOES,
+                "total_registros": len(dados_finais),
+                "atos": dados_finais
+            }
+            res = requests.post(URL_WEBHOOK_DOCS, json=payload, timeout=90)
+            print(f"✅ Resposta do Google Docs: {res.text}")
+        except Exception as e_envio:
+            print(f"❌ Erro ao enviar para o Google Docs: {e_envio}")
+    else:
+        print("\nℹ️ URL_WEBHOOK_DOCS não configurada nos Secrets. Dados salvos apenas localmente.")
