@@ -1,21 +1,19 @@
 import os
 import re
 import time
-import requests
 import pdfplumber
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
-# Lista de códigos de instituições (exemplo inicial: 96 Pelegrino Cipriani)
-# Podemos expandir para a lista que você desejar
+# Lista de instituições (iniciando com a Pelegrino Cipriani - 96)
 CODIGOS_INSTITUICOES = [96]
 
-PASTA_PDFS = "downloads_pdfs"
+PASTA_PDFS = "documentos_pdf_oficiais"
 os.makedirs(PASTA_PDFS, exist_ok=True)
 
-dados_extraidos = []
+dados_finais = []
 
-print("🚀 Iniciando Robô de Download e Scanner de PDFs do SIPE/SIGEDUCA...\n")
+print("🚀 Iniciando Robô de Download Oficial de PDFs e Leitura Fidedigna...\n")
 
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -27,92 +25,78 @@ with sync_playwright() as p:
 
     for idx, cod in enumerate(CODIGOS_INSTITUICOES, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{idx}/{len(CODIGOS_INSTITUICOES)}] Acessando instituição cód. {cod}...")
+        print(f"[{idx}/{len(CODIGOS_INSTITUICOES)}] Conectando na instituição cód. {cod}...")
 
         try:
-            page.goto(url, timeout=40000)
+            page.goto(url, timeout=45000)
             page.wait_for_load_state("domcontentloaded")
             time.sleep(2)
 
-            # Clica duas vezes na aba Atos da Instituição para abrir o painel
+            # Aciona a aba de Atos da Instituição (duplo clique para carregar a sessão ASP.NET)
             btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
             btn_atos.click()
             time.sleep(1.5)
             btn_atos.click()
             page.wait_for_timeout(4000)
 
-            # Localiza o botão "IMPRIMIR PDF"
-            btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR'], text='IMPRIMIR PDF'")
-            
-            caminho_pdf = os.path.join(PASTA_PDFS, f"atos_instituicao_{cod}.pdf")
+            # Localiza o botão oficial "IMPRIMIR PDF"
+            btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
+            caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
 
-            print(f"📄 Disparando geração do PDF para o cód. {cod}...")
-            
-            # Tenta capturar tanto por download nativo quanto por popup de nova janela
+            print(f"📄 Solicitando geração do PDF oficial para cód. {cod}...")
+
+            # Captura o download disparado pelo clique
             try:
-                with page.expect_download(timeout=15000) as download_info:
+                with page.expect_download(timeout=20000) as download_info:
                     btn_pdf.first.click()
                 download = download_info.value
                 download.save_as(caminho_pdf)
-                print(f"✅ PDF baixado com sucesso: {caminho_pdf}")
-            except Exception:
-                # Se abrir em uma nova aba do navegador
-                with context.expect_page(timeout=15000) as new_page_info:
+                print(f"✅ PDF Oficial gravado com sucesso em: {caminho_pdf}")
+            except Exception as e_down:
+                print(f"Tentando captura por nova aba/janela: {e_down}")
+                with context.expect_page(timeout=20000) as new_page_info:
                     btn_pdf.first.click()
                 pdf_page = new_page_info.value
                 pdf_page.wait_for_load_state("networkidle")
-                # Se a URL direta for o PDF
-                pdf_url = pdf_page.url
-                if ".pdf" in pdf_url.lower():
-                    r = requests.get(pdf_url, verify=False)
-                    with open(caminho_pdf, "wb") as f:
-                        f.write(r.content)
-                    print(f"✅ PDF baixado via nova aba: {caminho_pdf}")
+                # Se abriu o visualizador de PDF na aba
+                pdf_bytes = pdf_page.content()
+                with open(caminho_pdf, "wb") as f:
+                    f.write(pdf_bytes.encode('utf-8'))
                 pdf_page.close()
 
-            # Leitura do PDF se foi baixado com sucesso
-            if os.path.exists(caminho_pdf):
-                print(f"🔍 Fazendo a varredura e extração de texto do PDF {caminho_pdf}...")
+            # LEITURA RIGOROSA DO PDF (DADOS OFICIAIS SEGUROS)
+            if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
+                print(f"🔍 Extraindo conteúdo textual fidedigno do PDF ({caminho_pdf})...")
                 with pdfplumber.open(caminho_pdf) as pdf:
-                    for num_pag, pagina in enumerate(pdf.pages, start=1):
-                        texto_pag = pagina.extract_text() or ""
+                    for num_pag, pag in enumerate(pdf.pages, start=1):
+                        texto = pag.extract_text()
+                        if not texto:
+                            continue
                         
-                        # Extração de tabelas caso o PDF esteja estruturado em grade
-                        tabelas = pagina.extract_tables()
-                        if tabelas:
-                            for tabela in tabelas:
-                                for linha in tabela:
-                                    if linha and any(linha):
-                                        linha_limpa = [str(c or "").strip() for c in linha]
-                                        dados_extraidos.append({
-                                            "codigo": cod,
-                                            "pagina": num_pag,
-                                            "tipo": "tabela",
-                                            "conteudo": " | ".join(linha_limpa)
-                                        })
-                        else:
-                            # Se o texto for corrido por linhas
-                            for linha in texto_pag.splitlines():
-                                linha_str = linha.strip()
-                                if linha_str:
-                                    dados_extraidos.append({
-                                        "codigo": cod,
-                                        "pagina": num_pag,
-                                        "tipo": "texto",
-                                        "conteudo": linha_str
-                                    })
+                        # Processa as linhas do PDF
+                        linhas = [l.strip() for l in texto.splitlines() if l.strip()]
+                        for l in linhas:
+                            # Filtra cabeçalhos repetitivos do relatório
+                            if any(termo in l.upper() for termo in ["CONSELHO ESTADUAL DE EDUCAÇÃO", "SISTEMA INTEGRADO", "RELATÓRIO DE ATOS"]):
+                                continue
+                            
+                            dados_finais.append({
+                                "codigo_instituicao": cod,
+                                "pagina_pdf": num_pag,
+                                "conteudo_oficial_pdf": l
+                            })
+                print(f"✓ Leitura do PDF da instituição {cod} concluída.")
             else:
-                print(f"⚠️ Não foi possível salvar o PDF para o código {cod}.")
+                print(f"⚠️ O arquivo PDF não foi gerado ou está vazio para o código {cod}.")
 
-        except Exception as err:
-            print(f"❌ Erro ao processar instituição {cod}: {err}")
+        except Exception as erro:
+            print(f"❌ Falha no processamento do código {cod}: {erro}")
 
     browser.close()
 
-# Salva o resultado preliminar da extração
-if dados_extraidos:
-    df = pd.DataFrame(dados_extraidos)
-    df.to_excel("Resultado_Varredura_PDFs.xlsx", index=False)
-    print(f"\n🎉 Varredura concluída! {len(dados_extraidos)} registros salvos em Resultado_Varredura_PDFs.xlsx")
-else:
-    print("\nℹ️ Nenhum dado extraído.")
+# Gravação da base auditada
+if dados_finais:
+    df = pd.DataFrame(dados_finais)
+    arquivo_excel = "Atos_Extraidos_Direto_Do_PDF.xlsx"
+    df.to_excel(arquivo_excel, index=False)
+    print(f"\n🎉 Processamento concluído com segurança documental! Gerado: {arquivo_excel}")
