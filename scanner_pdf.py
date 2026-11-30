@@ -11,7 +11,7 @@ def normalizar_texto(txt):
     return ''.join(c for c in unicodedata.normalize('NFD', txt) if unicodedata.category(c) != 'Mn').upper()
 
 # ==============================================================================
-# 1. CARREGAMENTO DOS CÓDIGOS DO PDF OFICIAL (LEITURA ULTRAVELOZ PYPDF)
+# 1. LEITURA INTEGRAL DE TODOS OS CÓDIGOS DO PDF DO CEE/MT
 # ==============================================================================
 arquivos_na_raiz = os.listdir(".")
 arquivo_pdf = None
@@ -24,25 +24,25 @@ for nome in arquivos_na_raiz:
 if not arquivo_pdf:
     pdfs_encontrados = [f for f in arquivos_na_raiz if f.lower().endswith(".pdf")]
     if pdfs_encontrados:
-        arquivo_pdf = pdfs_encontrados
+        arquivo_pdf = pdfs_encontrados[0]
 
 if not arquivo_pdf or not os.path.exists(arquivo_pdf):
     raise FileNotFoundError("❌ Arquivo PDF com os códigos não foi localizado na raiz do repositório.")
 
-print(f"📖 Lendo códigos de: '{arquivo_pdf}' via pypdf...")
+print(f"📖 Extraindo lista completa de códigos de: '{arquivo_pdf}'...")
 codigos_instituicoes = []
 
 reader = PdfReader(arquivo_pdf)
 for pag in reader.pages:
     txt = pag.extract_text() or ""
-    numeros = re.findall(r'\b\d{1,5}\b', txt)
-    for n in numeros:
+    for n in re.findall(r'\b\d{1,5}\b', txt):
         num = int(n)
         if 1 <= num <= 99999:
             codigos_instituicoes.append(num)
 
+# Mantém todos os códigos únicos na ordem original do arquivo
 codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
-print(f"✅ Total de {len(codigos_instituicoes)} cadastros carregados para a esteira paralela!\n")
+print(f"✅ BASE COMPLETA CARREGADA: {len(codigos_instituicoes)} cadastros serão varridos!\n")
 
 URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
 PASTA_PDFS = "documentos_pdf_oficiais"
@@ -74,25 +74,26 @@ def extrair_atos_mais_recentes(linhas):
 dados_finais = []
 lock = asyncio.Lock()
 
-# INTERCEPTADOR DE PESO MORTO: descarta imagens, fontes e CSS para carregar em <1s
 async def interceptar_requisicoes(route):
-    if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
+    # Descarta apenas arquivos pesados de imagem e fontes, mantendo o HTML e scripts ASP.NET
+    if route.request.resource_type in ["image", "media", "font"]:
         await route.abort()
     else:
         await route.continue_()
 
 # ==============================================================================
-# 2. RASPAGEM ASSÍNCRONA OTIMIZADA POR INSTITUIÇÃO
+# 2. RASPAGEM DA INSTITUIÇÃO COM ESPERA REAL DO POSTBACK DO SIGEDUCA
 # ==============================================================================
 async def processar_escola(sem, context, cod, idx, total, session_http):
     async with sem:
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{idx}/{total}] Consultando cód. {cod}...")
+        print(f"[{idx}/{total}] Consultando instituição cód. {cod}...")
+        
         page = await context.new_page()
         await page.route("**/*", interceptar_requisicoes)
 
         try:
-            await page.goto(url, timeout=10000)
+            await page.goto(url, timeout=15000)
             await page.wait_for_load_state("domcontentloaded")
 
             conteudo = await page.content()
@@ -105,26 +106,30 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                 await page.close()
                 return
 
-            await btn_atos.click(timeout=3500)
-            await asyncio.sleep(0.3)
-            await btn_atos.click(timeout=3500)
-            await page.wait_for_timeout(1000)
-
+            # Clique duplo para disparar a troca de aba
+            await btn_atos.click(timeout=4000)
+            await asyncio.sleep(0.4)
+            await btn_atos.click(timeout=4000)
+            
+            # ESPERA REAL DO SERVIDOR SEDUC: aguarda o botão IMPRIMIR PDF carregar no DOM
             btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
-            if await btn_pdf.count() == 0:
+            try:
+                await btn_pdf.first.wait_for(state="attached", timeout=4000)
+            except Exception:
+                # Se não apareceu em 4s, a escola não tem atos cadastrados
                 await page.close()
                 return
 
             caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
 
             try:
-                async with page.expect_download(timeout=5000) as download_info:
-                    await btn_pdf.first.click(timeout=3500)
+                async with page.expect_download(timeout=8000) as download_info:
+                    await btn_pdf.first.click(timeout=4000)
                 download = await download_info.value
                 await download.save_as(caminho_pdf)
             except Exception:
-                async with context.expect_page(timeout=5000) as new_page_info:
-                    await btn_pdf.first.click(timeout=3500)
+                async with context.expect_page(timeout=8000) as new_page_info:
+                    await btn_pdf.first.click(timeout=4000)
                 pdf_page = await new_page_info.value
                 await pdf_page.wait_for_load_state("networkidle")
                 with open(caminho_pdf, "wb") as f:
@@ -133,7 +138,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
 
             await page.close()
 
-            # EXTRAÇÃO DO TEXTO DO PDF VIA PYPDF
+            # EXTRAÇÃO DO TEXTO COM PYPDF (em milissegundos)
             if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
                 reader_doc = PdfReader(caminho_pdf)
                 texto_completo = "\n".join([(p.extract_text() or "") for p in reader_doc.pages])
@@ -143,7 +148,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                     atos_filtrados = extrair_atos_mais_recentes(linhas)
 
                     if atos_filtrados:
-                        print(f"  ⭐ Escola Técnica Confirmada (Cód. {cod}): {len(atos_filtrados)} curso(s).")
+                        print(f"  ⭐ Escola Técnica Confirmada (Cód. {cod}): {len(atos_filtrados)} curso(s) encontrados!")
                         payload_atos = []
                         async with lock:
                             for ato in atos_filtrados:
@@ -157,7 +162,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                                     "total_atos": len(payload_atos),
                                     "atos": payload_atos
                                 }
-                                async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                                async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                                     if resp.status == 200:
                                         print(f"  ☁️ Atos do cód. {cod} enviados para a Planilha Google!")
                             except Exception as e_envio:
@@ -170,13 +175,13 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
 
         except Exception as err:
             await page.close()
-            print(f"  ⏩ Avançando após falha no cód. {cod}: {err}")
+            print(f"  ⏩ Avançando código {cod}: {err}")
 
 # ==============================================================================
-# 3. CONTROLE PARALELO (5 INSTÂNCIAS CONCORRENTES)
+# 3. ESTEIRA PARALELA (4 TRABALHADORES SIMULTÂNEOS)
 # ==============================================================================
 async def main():
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(4)
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -200,4 +205,4 @@ if __name__ == "__main__":
 
     df = pd.DataFrame(dados_finais if dados_finais else [{"codigo": "-", "ato": "Nenhum curso técnico identificado"}])
     df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
-    print("\n🎉 Varredura paralela concluída com sucesso total!")
+    print("\n🎉 Varredura completa dos mais de 3.500 cadastros finalizada!")
