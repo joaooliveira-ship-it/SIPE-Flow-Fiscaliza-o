@@ -1,17 +1,17 @@
 import os
 import re
-import time
-import requests
+import asyncio
+import aiohttp
 import unicodedata
 from pypdf import PdfReader
 import pandas as pd
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 
 def normalizar_texto(txt):
     return ''.join(c for c in unicodedata.normalize('NFD', txt) if unicodedata.category(c) != 'Mn').upper()
 
 # ==============================================================================
-# 1. LEITURA RÁPIDA DOS CÓDIGOS VIA PYPDF (2ms)
+# 1. CARREGAMENTO DOS CÓDIGOS DO PDF
 # ==============================================================================
 arquivos_na_raiz = os.listdir(".")
 arquivo_pdf = None
@@ -42,7 +42,7 @@ for pag in reader.pages:
             codigos_instituicoes.append(num)
 
 codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
-print(f"✅ Total de {len(codigos_instituicoes)} cadastros carregados instantaneamente!\n")
+print(f"✅ Total de {len(codigos_instituicoes)} cadastros carregados para a esteira paralela!\n")
 
 URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
 PASTA_PDFS = "documentos_pdf_oficiais"
@@ -72,68 +72,68 @@ def extrair_atos_mais_recentes(linhas):
     return list(cursos_identificados.values())
 
 dados_finais = []
+lock = asyncio.Lock()
+
+# Interceptador assíncrono para bloquear imagens e CSS (leveza de rede)
+async def interceptar_requisicoes(route):
+    if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
+        await route.abort()
+    else:
+        await route.continue_()
 
 # ==============================================================================
-# 2. RASPAGEM OTIMIZADA COM BLOQUEIO DE IMAGENS E CSS
+# 2. MOTOR DE TRABALHO ASSÍNCRONO (PROCESSA CADA ESCOLA)
 # ==============================================================================
-with sync_playwright() as p:
-    browser = p.chromium.launch(
-        headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
-    )
-    context = browser.new_context(accept_downloads=True)
-    page = context.new_page()
-
-    # BLOQUEIO DE PESO MORTO: descarta imagens, estilos visuais e fontes
-    def interceptar_requisicoes(route):
-        if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
-            route.abort()
-        else:
-            route.continue_()
-
-    page.route("**/*", interceptar_requisicoes)
-
-    for idx, cod in enumerate(codigos_instituicoes, start=1):
+async def processar_escola(sem, context, cod, idx, total, session_http):
+    async with sem:
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{idx}/{len(codigos_instituicoes)}] Consultando cód. {cod}...")
+        print(f"[{idx}/{total}] Consultando cód. {cod}...")
+        page = await context.new_page()
+        await page.route("**/*", interceptar_requisicoes)
 
         try:
-            page.goto(url, timeout=10000)
-            page.wait_for_load_state("domcontentloaded")
+            await page.goto(url, timeout=12000)
+            await page.wait_for_load_state("domcontentloaded")
 
-            if "NENHUM REGISTRO" in page.content().upper():
-                continue
+            conteudo = await page.content()
+            if "NENHUM REGISTRO" in conteudo.upper():
+                await page.close()
+                return
 
             btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            if btn_atos.count() == 0:
-                continue
+            if await btn_atos.count() == 0:
+                await page.close()
+                return
 
-            btn_atos.click(timeout=4000)
-            time.sleep(0.3)
-            btn_atos.click(timeout=4000)
-            page.wait_for_timeout(1000)
+            await btn_atos.click(timeout=4000)
+            await asyncio.sleep(0.3)
+            await btn_atos.click(timeout=4000)
+            await page.wait_for_timeout(1000)
 
             btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
-            if btn_pdf.count() == 0:
-                continue
+            if await btn_pdf.count() == 0:
+                await page.close()
+                return
 
             caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
 
             try:
-                with page.expect_download(timeout=5000) as download_info:
-                    btn_pdf.first.click(timeout=4000)
-                download = download_info.value
-                download.save_as(caminho_pdf)
+                async with page.expect_download(timeout=6000) as download_info:
+                    await btn_pdf.first.click(timeout=4000)
+                download = await download_info.value
+                await download.save_as(caminho_pdf)
             except Exception:
-                with context.expect_page(timeout=5000) as new_page_info:
-                    btn_pdf.first.click(timeout=4000)
-                pdf_page = new_page_info.value
-                pdf_page.wait_for_load_state("networkidle")
+                async with context.expect_page(timeout=6000) as new_page_info:
+                    await btn_pdf.first.click(timeout=4000)
+                pdf_page = await new_page_info.value
+                await pdf_page.wait_for_load_state("networkidle")
                 with open(caminho_pdf, "wb") as f:
-                    f.write(pdf_page.content().encode('utf-8'))
-                pdf_page.close()
+                    f.write((await pdf_page.content()).encode('utf-8'))
+                await pdf_page.close()
 
-            # EXTRAÇÃO ULTRAVELOZ COM PYPDF
+            await page.close()
+
+            # EXTRAÇÃO DO TEXTO COM PYPDF
             if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
                 reader_doc = PdfReader(caminho_pdf)
                 texto_completo = "\n".join([(p.extract_text() or "") for p in reader_doc.pages])
@@ -145,18 +145,21 @@ with sync_playwright() as p:
                     if atos_filtrados:
                         print(f"  ⭐ Escola Técnica Confirmada (Cód. {cod}): {len(atos_filtrados)} curso(s).")
                         payload_atos = []
-                        for ato in atos_filtrados:
-                            dados_finais.append({"codigo": cod, "ato": ato})
-                            payload_atos.append({"codigo_instituicao": cod, "conteudo_oficial_pdf": ato})
+                        async with lock:
+                            for ato in atos_filtrados:
+                                dados_finais.append({"codigo": cod, "ato": ato})
+                                payload_atos.append({"codigo_instituicao": cod, "conteudo_oficial_pdf": ato})
 
-                        if URL_WEBHOOK_DOCS:
+                        if URL_WEBHOOK_DOCS and session_http:
                             try:
-                                requests.post(URL_WEBHOOK_DOCS, json={
+                                payload = {
                                     "instituicao": cod,
                                     "total_atos": len(payload_atos),
                                     "atos": payload_atos
-                                }, timeout=15)
-                                print(f"  ☁️ Atos enviados para a Planilha Google!")
+                                }
+                                async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                                    if resp.status == 200:
+                                        print(f"  ☁️ Atos do cód. {cod} enviados para a Planilha Google!")
                             except Exception as e_envio:
                                 print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
                 else:
@@ -166,10 +169,36 @@ with sync_playwright() as p:
                         pass
 
         except Exception as err:
+            await page.close()
             print(f"  ⏩ Avançando após falha no cód. {cod}: {err}")
 
-    browser.close()
+# ==============================================================================
+# 3. DISPARADOR DA FILA PARALELA (5 TRABALHADORES)
+# ==============================================================================
+async def main():
+    # Semáforo para controlar exatamente 5 requisições paralelas (seguro para o servidor da SEDUC)
+    sem = asyncio.Semaphore(5)
 
-df = pd.DataFrame(dados_finais if dados_finais else [{"codigo": "-", "ato": "Nenhum curso técnico identificado"}])
-df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
-print("\n🎉 Varredura concluída com máxima velocidade (pypdf)!")
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+        )
+        context = await browser.new_context(accept_downloads=True)
+
+        async with aiohttp.ClientSession() as session_http:
+            total = len(codigos_instituicoes)
+            tarefas = [
+                processar_escola(sem, context, cod, idx, total, session_http)
+                for idx, cod in enumerate(codigos_instituicoes, start=1)
+            ]
+            await asyncio.gather(*tarefas)
+
+        await browser.close()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+    df = pd.DataFrame(dados_finais if dados_finais else [{"codigo": "-", "ato": "Nenhum curso técnico identificado"}])
+    df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
+    print("\n🎉 Varredura paralela concluída com sucesso total!")
