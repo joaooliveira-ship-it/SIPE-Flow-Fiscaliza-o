@@ -11,7 +11,7 @@ def normalizar_texto(txt):
     return ''.join(c for c in unicodedata.normalize('NFD', txt) if unicodedata.category(c) != 'Mn').upper()
 
 # ==============================================================================
-# 1. CARREGAMENTO DOS CÓDIGOS DO PDF
+# 1. CARREGAMENTO DOS CÓDIGOS DO PDF OFICIAL (LEITURA ULTRAVELOZ PYPDF)
 # ==============================================================================
 arquivos_na_raiz = os.listdir(".")
 arquivo_pdf = None
@@ -74,7 +74,7 @@ def extrair_atos_mais_recentes(linhas):
 dados_finais = []
 lock = asyncio.Lock()
 
-# Interceptador assíncrono para bloquear imagens e CSS (leveza de rede)
+# INTERCEPTADOR DE PESO MORTO: descarta imagens, fontes e CSS para carregar em <1s
 async def interceptar_requisicoes(route):
     if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
         await route.abort()
@@ -82,7 +82,7 @@ async def interceptar_requisicoes(route):
         await route.continue_()
 
 # ==============================================================================
-# 2. MOTOR DE TRABALHO ASSÍNCRONO (PROCESSA CADA ESCOLA)
+# 2. RASPAGEM ASSÍNCRONA OTIMIZADA POR INSTITUIÇÃO
 # ==============================================================================
 async def processar_escola(sem, context, cod, idx, total, session_http):
     async with sem:
@@ -92,7 +92,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
         await page.route("**/*", interceptar_requisicoes)
 
         try:
-            await page.goto(url, timeout=12000)
+            await page.goto(url, timeout=10000)
             await page.wait_for_load_state("domcontentloaded")
 
             conteudo = await page.content()
@@ -105,9 +105,9 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                 await page.close()
                 return
 
-            await btn_atos.click(timeout=4000)
+            await btn_atos.click(timeout=3500)
             await asyncio.sleep(0.3)
-            await btn_atos.click(timeout=4000)
+            await btn_atos.click(timeout=3500)
             await page.wait_for_timeout(1000)
 
             btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
@@ -118,13 +118,13 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
             caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
 
             try:
-                async with page.expect_download(timeout=6000) as download_info:
-                    await btn_pdf.first.click(timeout=4000)
+                async with page.expect_download(timeout=5000) as download_info:
+                    await btn_pdf.first.click(timeout=3500)
                 download = await download_info.value
                 await download.save_as(caminho_pdf)
             except Exception:
-                async with context.expect_page(timeout=6000) as new_page_info:
-                    await btn_pdf.first.click(timeout=4000)
+                async with context.expect_page(timeout=5000) as new_page_info:
+                    await btn_pdf.first.click(timeout=3500)
                 pdf_page = await new_page_info.value
                 await pdf_page.wait_for_load_state("networkidle")
                 with open(caminho_pdf, "wb") as f:
@@ -133,7 +133,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
 
             await page.close()
 
-            # EXTRAÇÃO DO TEXTO COM PYPDF
+            # EXTRAÇÃO DO TEXTO DO PDF VIA PYPDF
             if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
                 reader_doc = PdfReader(caminho_pdf)
                 texto_completo = "\n".join([(p.extract_text() or "") for p in reader_doc.pages])
@@ -173,10 +173,9 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
             print(f"  ⏩ Avançando após falha no cód. {cod}: {err}")
 
 # ==============================================================================
-# 3. DISPARADOR DA FILA PARALELA (5 TRABALHADORES)
+# 3. CONTROLE PARALELO (5 INSTÂNCIAS CONCORRENTES)
 # ==============================================================================
 async def main():
-    # Semáforo para controlar exatamente 5 requisições paralelas (seguro para o servidor da SEDUC)
     sem = asyncio.Semaphore(5)
 
     async with async_playwright() as p:
