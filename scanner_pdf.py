@@ -6,42 +6,79 @@ import pdfplumber
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
-# ==============================================================================
-# 1. EXTRAÇÃO AUTOMÁTICA DOS 3.572 CÓDIGOS DIRETO DO PDF OFICIAL
-# ==============================================================================
-ARQUIVO_PDF_CODIGOS = "CÓDIGOS SIPE ESCOLAS.pdf"
+# 1. Carregamento dos Códigos do PDF Oficial
+arquivo_pdf = None
+for nome in os.listdir("."):
+    if "CODIGO" in nome.upper() and nome.lower().endswith(".pdf"):
+        arquivo_pdf = nome
+        break
+
+if not arquivo_pdf or not os.path.exists(arquivo_pdf):
+    raise FileNotFoundError("❌ ERRO: O arquivo 'CÓDIGOS SIPE ESCOLAS.pdf' não está na raiz do repositório!")
+
+print(f"📖 Lendo códigos de '{arquivo_pdf}'...")
 codigos_instituicoes = []
+with pdfplumber.open(arquivo_pdf) as pdf:
+    for pag in pdf.pages:
+        txt = pag.extract_text() or ""
+        numeros = re.findall(r'\b\d{1,5}\b', txt)
+        for n in numeros:
+            num = int(n)
+            if 1 <= num <= 99999:
+                codigos_instituicoes.append(num)
 
-if os.path.exists(ARQUIVO_PDF_CODIGOS):
-    print(f"📖 Lendo {ARQUIVO_PDF_CODIGOS} para extrair os 3.572 cadastros...")
-    with pdfplumber.open(ARQUIVO_PDF_CODIGOS) as pdf:
-        for pag in pdf.pages:
-            txt = pag.extract_text() or ""
-            # Captura todos os números de códigos de instituições
-            numeros = re.findall(r'\b\d{1,5}\b', txt)
-            for n in numeros:
-                num_int = int(n)
-                # Filtro de sanidade de códigos válidos do SIPE
-                if 1 <= num_int <= 99999:
-                    codigos_instituicoes.append(num_int)
+codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
+print(f"✅ Total de {len(codigos_instituicoes)} cadastros carregados para triagem regulatória.\n")
 
-    # Remove duplicidades preservando a ordem
-    codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
-    print(f"✅ Total de {len(codigos_instituicoes)} códigos únicos carregados com sucesso!\n")
-else:
-    print(f"⚠️ Arquivo {ARQUIVO_PDF_CODIGOS} não encontrado na raiz. Usando fallback de teste.")
-    codigos_instituicoes = [1]
-
-# Endpoint da Planilha Google (injetado via GitHub Secrets)
 URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
-
 PASTA_PDFS = "documentos_pdf_oficiais"
 os.makedirs(PASTA_PDFS, exist_ok=True)
 
-# Cadastros a ignorar (saneamento de entidades não-escolares / erros conhecidos)
-BLOQUEIO_ENTIDADES = ["ASSEMBLEIA LEGISLATIVA", "TRIBUNAL", "SECRETARIA"]
+# 2. Padrões Normativos do CEE-MT para Educação Profissional Técnica
+PADRAO_CURSO_TECNICO = re.compile(r'T[EÉ]CNIC[OA]\s+EM\s+[A-ZÀ-Ú\s]+', re.IGNORECASE)
+PADROES_ATOS_VALIDOS = ["AUTORIZA", "RECONHEC", "RENOVA", "CREDENCI"]
 
-print("🚀 Iniciando Motor de Varredura e Filtragem de Ensino Técnico do CEE-MT...\n")
+def eh_escola_tecnica_legitima(texto_completo):
+    """
+    Filtro Positivo: Verifica se o documento comprova formalmente
+    a oferta de Educação Profissional Técnica de Nível Médio.
+    Descarta prefeituras, câmaras, associações, sindicatos e ensino regular.
+    """
+    texto_upper = texto_completo.upper()
+    
+    # Exige menção explícita à modalidade profissional
+    tem_modalidade = any(m in texto_upper for m in [
+        "EDUCAÇÃO PROFISSIONAL", "HABILITAÇÃO PROFISSIONAL", "ENSINO TÉCNICO"
+    ]) or bool(PADRAO_CURSO_TECNICO.search(texto_completo))
+    
+    # Exige a presença de ato regulatório do CEE
+    tem_ato_regulatorio = any(a in texto_upper for a in PADROES_ATOS_VALIDOS)
+    
+    return tem_modalidade and tem_ato_regulatorio
+
+def extrair_atos_mais_recentes(linhas):
+    """
+    Agrupa os atos pelo nome do curso técnico e retém apenas o mais recente,
+    eliminando duplicidades e histórico morto de anos anteriores.
+    """
+    cursos_identificados = {}
+    
+    for l in linhas:
+        l_upper = l.upper()
+        # Ignora cabeçalhos institucionais e metadados de impressão
+        if any(h in l_upper for h in ["CONSELHO ESTADUAL", "SISTEMA INTEGRADO", "RELATÓRIO DE ATOS", "PÁGINA"]):
+            continue
+        
+        match_curso = PADRAO_CURSO_TECNICO.search(l)
+        if match_curso:
+            nome_curso = match_curso.group(0).strip().upper()
+            # Guarda a linha vinculada ao curso (substitui mantendo a última/mais recente lida)
+            cursos_identificados[nome_curso] = l
+            
+    return list(cursos_identificados.values())
+
+# 3. Execução do Scanner Headless
+dados_finais = []
 
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -53,36 +90,31 @@ with sync_playwright() as p:
 
     for idx, cod in enumerate(codigos_instituicoes, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{idx}/{len(codigos_instituicoes)}] Consultando instituição cód. {cod}...")
+        print(f"[{idx}/{len(codigos_instituicoes)}] Verificando cadastro cód. {cod}...")
 
         try:
             page.goto(url, timeout=35000)
             page.wait_for_load_state("domcontentloaded")
             time.sleep(1.5)
 
-            # Trava contra cadastros que não existem no SIGEDUCA
-            conteudo_tela = page.content().upper()
-            if "NENHUM REGISTRO" in conteudo_tela or "ERRO DE APLICAÇÃO" in conteudo_tela:
+            if "NENHUM REGISTRO" in page.content().upper():
                 continue
 
-            # Abre a aba de Atos da Instituição (duplo clique obrigatório)
             btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            if not btn_atos.count():
+            if btn_atos.count() == 0:
                 continue
-                
+
             btn_atos.click()
             time.sleep(1)
             btn_atos.click()
             page.wait_for_timeout(3000)
 
-            # Localiza o botão oficial "IMPRIMIR PDF"
             btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
-            if not btn_pdf.count():
+            if btn_pdf.count() == 0:
                 continue
 
             caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
 
-            # Download do PDF oficial emitido pelo CEE
             try:
                 with page.expect_download(timeout=12000) as download_info:
                     btn_pdf.first.click()
@@ -97,58 +129,48 @@ with sync_playwright() as p:
                     f.write(pdf_page.content().encode('utf-8'))
                 pdf_page.close()
 
-            # LEITURA, FILTRAGEM DE ENSINO TÉCNICO E ATO MAIS RECENTE
+            # Validação Documental Rigorosa
             if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
-                with pdfplumber.open(caminho_pdf) as pdf:
-                    texto_completo = ""
-                    for pag in pdf.pages:
-                        texto_completo += (pag.extract_text() or "") + "\n"
+                with pdfplumber.open(caminho_pdf) as pdf_doc:
+                    texto_completo = "\n".join([(p.extract_text() or "") for p in pdf_doc.pages])
 
-                    texto_upper = texto_completo.upper()
+                # Aplica o filtro de triagem técnica positiva
+                if eh_escola_tecnica_legitima(texto_completo):
+                    linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
+                    atos_filtrados = extrair_atos_mais_recentes(linhas)
 
-                    # 1. FILTRO DE ENSINO TÉCNICO
-                    tem_tecnico = any(term in texto_upper for term in [
-                        "TÉCNICO", "TECNICO", "HABILITAÇÃO PROFISSIONAL", "EDUCAÇÃO PROFISSIONAL"
-                    ])
-
-                    # 2. FILTRO ANTI-DUPLICIDADE / ENTIDADES INVÁLIDAS
-                    eh_invalido = any(bloq in texto_upper for bloq in BLOQUEIO_ENTIDADES)
-
-                    if tem_tecnico and not eh_invalido:
-                        print(f"  ⭐ Escola Técnica identificada! Processando atos do cód. {cod}...")
+                    if atos_filtrados:
+                        print(f"  ⭐ Instituição Técnica Confirmada (Cód. {cod}): {len(atos_filtrados)} curso(s) ativo(s).")
                         
-                        linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
-                        atos_escola = []
+                        payload_atos = []
+                        for ato in atos_filtrados:
+                            dados_finais.append({"codigo": cod, "ato": ato})
+                            payload_atos.append({"codigo_instituicao": cod, "conteudo_oficial_pdf": ato})
 
-                        for l in linhas:
-                            # Ignora cabeçalhos genéricos
-                            if any(h in l.upper() for h in ["CONSELHO ESTADUAL DE EDUCAÇÃO", "SISTEMA INTEGRADO", "RELATÓRIO DE ATOS"]):
-                                continue
-                            if any(k in l.upper() for k in ["TÉCNICO", "TECNICO", "PORTARIA", "RESOLUÇÃO", "PARECER"]):
-                                atos_escola.append(l)
-
-                        # Envio imediato da escola técnica para a Planilha Google
-                        if atos_escola and URL_WEBHOOK_DOCS:
-                            payload = {
-                                "instituicao": cod,
-                                "total_atos": len(atos_escola),
-                                "atos": [{"codigo_instituicao": cod, "conteudo_oficial_pdf": a} for a in atos_escola]
-                            }
+                        # Envio direto para o Google Sheets
+                        if URL_WEBHOOK_DOCS:
                             try:
-                                requests.post(URL_WEBHOOK_DOCS, json=payload, timeout=30)
-                                print(f"  ☁️ Atos da instituição {cod} enviados para a Planilha Google!")
-                            except Exception as e_post:
-                                print(f"  ⚠️ Erro no envio ao Sheets: {e_post}")
-                    else:
-                        # Se não for técnica ou for descarte, remove o PDF para não lotar o disco
-                        try:
-                            os.remove(caminho_pdf)
-                        except Exception:
-                            pass
+                                requests.post(URL_WEBHOOK_DOCS, json={
+                                    "instituicao": cod,
+                                    "total_atos": len(payload_atos),
+                                    "atos": payload_atos
+                                }, timeout=25)
+                                print(f"  ☁️ Atos mais recentes gravados na Planilha Google!")
+                            except Exception as e_envio:
+                                print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
+                else:
+                    # Não é ensino técnico (prefeitura, associação, fundamental, etc.) -> apaga o PDF
+                    try:
+                        os.remove(caminho_pdf)
+                    except Exception:
+                        pass
 
-        except Exception as erro:
-            print(f"  ⚠️ Pulo no código {cod}: {erro}")
+        except Exception as err:
+            print(f"  ⚠️ Erro no processamento do código {cod}: {err}")
 
     browser.close()
 
-print("\n🎉 Varredura completa dos 3.572 cadastros concluída com sucesso!")
+# Gravação do consolidado
+df = pd.DataFrame(dados_finais if dados_finais else [{"codigo": "-", "ato": "Nenhum curso técnico identificado"}])
+df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
+print("\n🎉 Varredura concluída com validação técnica estrita!")
