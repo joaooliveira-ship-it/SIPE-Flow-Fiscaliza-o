@@ -1,7 +1,7 @@
 name: Robô Scanner de PDFs CEE-MT
 
 on:
-  workflow_dispatch: # Permite rodar clicando no botão no GitHub
+  workflow_dispatch:
 
 jobs:
   executar-scanner:
@@ -11,24 +11,29 @@ jobs:
       - name: Baixar o repositório
         uses: actions/checkout@v4
 
-      - name: Configurar o Python
+      - name: Configurar o Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
-      - name: Instalar dependências e navegadores
+      - name: Instalar dependências Python
         run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
-          playwright install chromium
-          playwright install-deps
 
-      - name: Executar o Scanner de PDFs e Enviar para Google Docs
+      - name: Instalar navegadores do Playwright
+        run: |
+          python -m playwright install --with-deps chromium
+
+      - name: Executar o Scanner de PDFs
         env:
           WEBHOOK_DOCS_URL: ${{ secrets.WEBHOOK_DOCS_URL }}
         run: |
           python scanner_pdf.py
 
-      - name: Salvar os PDFs e a Planilha como Artefatos de Backup
+      - name: Salvar Artefatos gerados
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: relatorio-e-pdfs-oficiais
