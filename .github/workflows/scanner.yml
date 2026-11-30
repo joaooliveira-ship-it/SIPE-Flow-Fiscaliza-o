@@ -15,15 +15,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
-      - name: Instalar dependências Python
+      - name: Instalar dependências e Playwright
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Instalar navegadores do Playwright
-        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install playwright
           python -m playwright install --with-deps chromium
 
       - name: Executar o Scanner de PDFs
