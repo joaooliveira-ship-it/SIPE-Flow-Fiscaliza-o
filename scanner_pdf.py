@@ -3,6 +3,7 @@ import re
 import asyncio
 import aiohttp
 import unicodedata
+from bs4 import BeautifulSoup
 from pypdf import PdfReader
 import pandas as pd
 from playwright.async_api import async_playwright
@@ -11,7 +12,7 @@ def normalizar_texto(txt):
     return ''.join(c for c in unicodedata.normalize('NFD', txt) if unicodedata.category(c) != 'Mn').upper()
 
 # ==============================================================================
-# 1. LEITURA INTEGRAL DE TODOS OS CÓDIGOS DO PDF DO CEE/MT
+# 1. CARREGAR TODOS OS CÓDIGOS DO PDF DO CEE-MT
 # ==============================================================================
 arquivos_na_raiz = os.listdir(".")
 arquivo_pdf = None
@@ -24,12 +25,12 @@ for nome in arquivos_na_raiz:
 if not arquivo_pdf:
     pdfs_encontrados = [f for f in arquivos_na_raiz if f.lower().endswith(".pdf")]
     if pdfs_encontrados:
-        arquivo_pdf = pdfs_encontrados[0]
+        arquivo_pdf = pdfs_encontrados
 
 if not arquivo_pdf or not os.path.exists(arquivo_pdf):
-    raise FileNotFoundError("❌ Arquivo PDF com os códigos não foi localizado na raiz do repositório.")
+    raise FileNotFoundError("❌ Arquivo PDF com os códigos não foi localizado.")
 
-print(f"📖 Extraindo lista completa de códigos de: '{arquivo_pdf}'...")
+print(f"📖 Lendo códigos de: '{arquivo_pdf}'...")
 codigos_instituicoes = []
 
 reader = PdfReader(arquivo_pdf)
@@ -40,54 +41,99 @@ for pag in reader.pages:
         if 1 <= num <= 99999:
             codigos_instituicoes.append(num)
 
-# Mantém todos os códigos únicos na ordem original do arquivo
 codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
-print(f"✅ BASE COMPLETA CARREGADA: {len(codigos_instituicoes)} cadastros serão varridos!\n")
+print(f"✅ Total: {len(codigos_instituicoes)} instituições carregadas para varredura completa!\n")
 
 URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
-PASTA_PDFS = "documentos_pdf_oficiais"
-os.makedirs(PASTA_PDFS, exist_ok=True)
 
-PADRAO_CURSO_TECNICO = re.compile(r'T[EÉ]CNIC[OA]\s+EM\s+[A-ZÀ-Ú\s]+', re.IGNORECASE)
-PADROES_ATOS_VALIDOS = ["AUTORIZA", "RECONHEC", "RENOVA", "CREDENCI"]
-
-def eh_escola_tecnica_legitima(texto_completo):
-    texto_upper = texto_completo.upper()
-    tem_modalidade = any(m in texto_upper for m in [
-        "EDUCAÇÃO PROFISSIONAL", "HABILITAÇÃO PROFISSIONAL", "ENSINO TÉCNICO"
-    ]) or bool(PADRAO_CURSO_TECNICO.search(texto_completo))
-    tem_ato_regulatorio = any(a in texto_upper for a in PADROES_ATOS_VALIDOS)
-    return tem_modalidade and tem_ato_regulatorio
-
-def extrair_atos_mais_recentes(linhas):
-    cursos_identificados = {}
-    for l in linhas:
-        l_upper = l.upper()
-        if any(h in l_upper for h in ["CONSELHO ESTADUAL", "SISTEMA INTEGRADO", "RELATÓRIO DE ATOS", "PÁGINA"]):
-            continue
-        match_curso = PADRAO_CURSO_TECNICO.search(l)
-        if match_curso:
-            nome_curso = match_curso.group(0).strip().upper()
-            cursos_identificados[nome_curso] = l
-    return list(cursos_identificados.values())
-
-dados_finais = []
+todos_atos_coletados = []
 lock = asyncio.Lock()
 
+# Descarta imagens e fontes para abrir a tela em <1s
 async def interceptar_requisicoes(route):
-    # Descarta apenas arquivos pesados de imagem e fontes, mantendo o HTML e scripts ASP.NET
     if route.request.resource_type in ["image", "media", "font"]:
         await route.abort()
     else:
         await route.continue_()
 
 # ==============================================================================
-# 2. RASPAGEM DA INSTITUIÇÃO COM ESPERA REAL DO POSTBACK DO SIGEDUCA
+# 2. FUNÇÃO QUE PARSEIA TODAS AS COLUNAS SOLICITADAS
+# ==============================================================================
+def extrair_campos_completos(conteudo_html, cod, nome_escola):
+    soup = BeautifulSoup(conteudo_html, 'html.parser')
+    elementos = soup.find_all(['table', 'div'])
+    atos_encontrados = []
+
+    rotulos = [
+        "Ato Regulatório", "Situação", "Curso", "Município do Curso",
+        "Modelo de Documento", "Nº Documento", "Validade", "Data de Publicação",
+        r"Pág\.", "Parecer", "Ato"
+    ]
+    padrao_delimitador = r"(?=(?:" + "|".join(rotulos) + r")\s*:|$)"
+
+    for elem in elementos:
+        txt = elem.get_text(separator='\n', strip=True)
+        if "ATO REGULATÓRIO:" in txt.upper() and "MODELO DE DOCUMENTO:" in txt.upper():
+            if "MOSTRAR ATOS:" in txt.upper() or txt.upper().count("ATO REGULATÓRIO:") > 1:
+                continue
+
+            def pegar_campo(label):
+                p = rf'{label}\s*:\s*(.*?){padrao_delimitador}'
+                m = re.search(p, txt, flags=re.IGNORECASE | re.DOTALL)
+                if m:
+                    lns = [l.strip() for l in m.group(1).strip().splitlines() if l.strip()]
+                    return " ".join(lns)
+                return ""
+
+            curso_bruto = pegar_campo("Curso")
+            curso_limpo = re.sub(r'\s+', ' ', curso_bruto).strip()
+
+            if not curso_limpo or curso_limpo in ["-", "--", "NÃO INFORMADO"]:
+                continue
+
+            texto_curso = curso_limpo.upper()
+            if not ("TECNICO" in texto_curso or "TÉCNICO" in texto_curso or "PROFISSIONAL" in texto_curso):
+                continue
+
+            situacao = pegar_campo("Situação")
+            if "NÃO AUTORIZADO" in situacao.upper() or "NAO AUTORIZADO" in situacao.upper():
+                continue
+
+            ato_reg = pegar_campo("Ato Regulatório")
+            mun_curso = pegar_campo("Município do Curso")
+            mun_limpo = re.sub(r'[\r\n\t]+', ' ', mun_curso).strip().upper()
+            mun_limpo = re.sub(r'\s+', ' ', mun_limpo)
+
+            validade = pegar_campo("Validade")
+            data_pub = pegar_campo("Data de Publicação")
+            modelo_doc = pegar_campo("Modelo de Documento")
+            num_doc = pegar_campo("Nº Documento")
+            pag_pub = pegar_campo(r"Pág\.")
+
+            item = {
+                'Codigo_Instituicao': cod,
+                'Nome_Instituicao': nome_escola,
+                'Municipio_Curso': mun_limpo,
+                'Curso': curso_limpo,
+                'Ato_Regulatorio': ato_reg,
+                'Situacao': situacao,
+                'Modelo_Documento': modelo_doc,
+                'Numero_Documento': num_doc,
+                'Validade': validade,
+                'Data_Publicacao': data_pub,
+                'Pagina_Publicacao': pag_pub
+            }
+            atos_encontrados.append(item)
+
+    return atos_encontrados
+
+# ==============================================================================
+# 3. TRABALHADOR DE RASPAGEM
 # ==============================================================================
 async def processar_escola(sem, context, cod, idx, total, session_http):
     async with sem:
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{idx}/{total}] Consultando instituição cód. {cod}...")
+        print(f"[{idx}/{total}] Consultando cód. {cod}...")
         
         page = await context.new_page()
         await page.route("**/*", interceptar_requisicoes)
@@ -96,8 +142,8 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
             await page.goto(url, timeout=15000)
             await page.wait_for_load_state("domcontentloaded")
 
-            conteudo = await page.content()
-            if "NENHUM REGISTRO" in conteudo.upper():
+            conteudo_inicial = await page.content()
+            if "NENHUM REGISTRO" in conteudo_inicial.upper():
                 await page.close()
                 return
 
@@ -106,79 +152,65 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                 await page.close()
                 return
 
-            # Clique duplo para disparar a troca de aba
+            # Extração do Nome da Instituição no cabeçalho
+            soup_head = BeautifulSoup(conteudo_inicial, 'html.parser')
+            nome_escola = "Não identificado"
+            linhas_geral = [l.strip() for l in soup_head.get_text(separator='\n').splitlines() if l.strip()]
+            for id_l, l in enumerate(linhas_geral):
+                if "UNIDADE ESCOLAR" in l.upper() or "IDENTIFICAÇÃO DA MANTIDA" in l.upper():
+                    cands = []
+                    if ":" in l:
+                        cands.append(l.split(":", 1)[-1].strip())
+                    for off in [1, 2]:
+                        if id_l + off < len(linhas_geral):
+                            cands.append(linhas_geral[id_l + off].strip())
+                    for c in cands:
+                        c_limpo = re.sub(r'^\d+\s*[-–]?\s*', '', c).strip()
+                        c_limpo = re.split(r'MUNIC[ÍI]PIO', c_limpo, flags=re.IGNORECASE)[0].strip()
+                        if c_limpo and not c_limpo.isdigit() and len(c_limpo) > 3:
+                            nome_escola = c_limpo
+                            break
+                    if nome_escola != "Não identificado":
+                        break
+
+            # Clica para abrir os atos
             await btn_atos.click(timeout=4000)
             await asyncio.sleep(0.4)
             await btn_atos.click(timeout=4000)
-            
-            # ESPERA REAL DO SERVIDOR SEDUC: aguarda o botão IMPRIMIR PDF carregar no DOM
-            btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
-            try:
-                await btn_pdf.first.wait_for(state="attached", timeout=4000)
-            except Exception:
-                # Se não apareceu em 4s, a escola não tem atos cadastrados
-                await page.close()
-                return
+            await page.wait_for_timeout(3500)
 
-            caminho_pdf = os.path.join(PASTA_PDFS, f"atos_oficiais_inst_{cod}.pdf")
+            # Extrai os atos com todos os campos estruturados
+            html_atos = await page.content()
+            atos = extrair_campos_completos(html_atos, cod, nome_escola)
 
-            try:
-                async with page.expect_download(timeout=8000) as download_info:
-                    await btn_pdf.first.click(timeout=4000)
-                download = await download_info.value
-                await download.save_as(caminho_pdf)
-            except Exception:
-                async with context.expect_page(timeout=8000) as new_page_info:
-                    await btn_pdf.first.click(timeout=4000)
-                pdf_page = await new_page_info.value
-                await pdf_page.wait_for_load_state("networkidle")
-                with open(caminho_pdf, "wb") as f:
-                    f.write((await pdf_page.content()).encode('utf-8'))
-                await pdf_page.close()
+            if atos:
+                print(f"  ⭐ Escola Técnica Confirmada (Cód. {cod} - {nome_escola}): {len(atos)} curso(s) com todas as 11 colunas!")
+                async with lock:
+                    todos_atos_coletados.extend(atos)
+
+                # Despacha o pacote completo para a Planilha Google
+                if URL_WEBHOOK_DOCS and session_http:
+                    try:
+                        payload = {
+                            "tipo": "ATOS_COMPLETOS",
+                            "instituicao": cod,
+                            "escola": nome_escola,
+                            "dados": atos
+                        }
+                        async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                            if resp.status == 200:
+                                print(f"  ☁️ Linhas do cód. {cod} gravadas com sucesso na Planilha!")
+                    except Exception as e_envio:
+                        print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
 
             await page.close()
-
-            # EXTRAÇÃO DO TEXTO COM PYPDF (em milissegundos)
-            if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
-                reader_doc = PdfReader(caminho_pdf)
-                texto_completo = "\n".join([(p.extract_text() or "") for p in reader_doc.pages])
-
-                if eh_escola_tecnica_legitima(texto_completo):
-                    linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
-                    atos_filtrados = extrair_atos_mais_recentes(linhas)
-
-                    if atos_filtrados:
-                        print(f"  ⭐ Escola Técnica Confirmada (Cód. {cod}): {len(atos_filtrados)} curso(s) encontrados!")
-                        payload_atos = []
-                        async with lock:
-                            for ato in atos_filtrados:
-                                dados_finais.append({"codigo": cod, "ato": ato})
-                                payload_atos.append({"codigo_instituicao": cod, "conteudo_oficial_pdf": ato})
-
-                        if URL_WEBHOOK_DOCS and session_http:
-                            try:
-                                payload = {
-                                    "instituicao": cod,
-                                    "total_atos": len(payload_atos),
-                                    "atos": payload_atos
-                                }
-                                async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                                    if resp.status == 200:
-                                        print(f"  ☁️ Atos do cód. {cod} enviados para a Planilha Google!")
-                            except Exception as e_envio:
-                                print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
-                else:
-                    try:
-                        os.remove(caminho_pdf)
-                    except Exception:
-                        pass
 
         except Exception as err:
             await page.close()
-            print(f"  ⏩ Avançando código {cod}: {err}")
+            print(f"  ⏩ Avançando cód. {cod}: {err}")
 
 # ==============================================================================
-# 3. ESTEIRA PARALELA (4 TRABALHADORES SIMULTÂNEOS)
+# 4. DISPARO PARALELO
 # ==============================================================================
 async def main():
     sem = asyncio.Semaphore(4)
@@ -188,7 +220,7 @@ async def main():
             headless=True,
             args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
         )
-        context = await browser.new_context(accept_downloads=True)
+        context = await browser.new_context()
 
         async with aiohttp.ClientSession() as session_http:
             total = len(codigos_instituicoes)
@@ -203,6 +235,6 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 
-    df = pd.DataFrame(dados_finais if dados_finais else [{"codigo": "-", "ato": "Nenhum curso técnico identificado"}])
-    df.to_excel("Atos_Extraidos_Direto_Do_PDF.xlsx", index=False)
-    print("\n🎉 Varredura completa dos mais de 3.500 cadastros finalizada!")
+    df = pd.DataFrame(todos_atos_coletados)
+    df.to_excel("Atos_Detalhados_Todas_Colunas.xlsx", index=False)
+    print("\n🎉 Varredura finalizada com todas as colunas preenchidas com sucesso!")
