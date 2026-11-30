@@ -11,10 +11,10 @@ from playwright.async_api import async_playwright
 def normalizar_texto(txt):
     if not txt:
         return ""
-    return ''.join(c for c in unicodedata.normalize('NFD', txt) if unicodedata.category(c) != 'Mn').upper().strip()
+    return ''.join(c for c in unicodedata.normalize('NFD', str(txt)) if unicodedata.category(c) != 'Mn').upper().strip()
 
 # ==============================================================================
-# 1. CARREGAMENTO DOS CÓDIGOS DO CEE/MT
+# 1. CARREGAR OS CÓDIGOS DAS ESCOLAS
 # ==============================================================================
 arquivos_na_raiz = os.listdir(".")
 arquivo_pdf = None
@@ -50,45 +50,45 @@ URL_WEBHOOK_DOCS = os.environ.get("WEBHOOK_DOCS_URL", "")
 PASTA_PDFS = "documentos_pdf_oficiais"
 os.makedirs(PASTA_PDFS, exist_ok=True)
 
-PADRAO_CURSO_TECNICO = re.compile(r'(?:T[EÉ]CNIC[OA]\s+EM|ESPECIALIZA[CÇ][AÃ]O\s+PROFISSIONAL\s+DE\s+N[IÍ]VEL\s+T[EÉ]CNICO)\s+[A-ZÀ-Ú\s\-/]+', re.IGNORECASE)
+PADRAO_CURSO_TECNICO = re.compile(
+    r'(?:T[EÉ]CNIC[OA]\s+EM|ESPECIALIZA[CÇ][AÃ]O\s+PROFISSIONAL\s+DE\s+N[IÍ]VEL\s+T[EÉ]CNICO)\s+[A-ZÀ-Ú\s\-/]+',
+    re.IGNORECASE
+)
 
 todos_atos_coletados = []
 lock = asyncio.Lock()
 
 # ==============================================================================
-# 2. FUNÇÃO AUXILIAR DE DATA PARA PEGAR O MAIS RECENTE
+# 2. COMPARADOR DE DATAS (RETÉM O ATO MAIS RECENTE)
 # ==============================================================================
 def converter_data_fim(texto_validade, texto_pub):
     datas = re.findall(r'\b\d{2}/\d{2}/\d{4}\b', str(texto_validade or ""))
     if datas:
-        # Pega a última data mencionada no campo de validade (data de término)
         try:
             return datetime.strptime(datas[-1], "%d/%m/%Y")
         except Exception:
             pass
-            
     datas_pub = re.findall(r'\b\d{2}/\d{2}/\d{4}\b', str(texto_pub or ""))
     if datas_pub:
         try:
             return datetime.strptime(datas_pub[-1], "%d/%m/%Y")
         except Exception:
             pass
-            
     return datetime(1900, 1, 1)
 
 # ==============================================================================
-# 3. EXTRAÇÃO COMPLETA DO PDF E FILTRAGEM DO MAIS RECENTE
+# 3. EXTRAÇÃO DE TODAS AS PÁGINAS DO PDF E CONSOLIDAÇÃO
 # ==============================================================================
 def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
     linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
 
-    # 1. Identificação do Nome da Escola e Município no cabeçalho
+    # Identifica Nome da Escola e Município no Cabeçalho
     nome_escola = "Não identificado"
     municipio_padrao = "CUIABÁ"
 
     for idx, l in enumerate(linhas[:35]):
         l_upper = l.upper()
-        if any(chave in l_upper for chave in ["UNIDADE ESCOLAR", "IDENTIFICAÇÃO DA MANTIDA", "INSTITUIÇÃO"]):
+        if any(k in l_upper for k in ["UNIDADE ESCOLAR", "IDENTIFICAÇÃO DA MANTIDA", "INSTITUIÇÃO"]):
             partes = l.split(":", 1)
             cand = partes[1].strip() if len(partes) > 1 else (linhas[idx+1] if idx+1 < len(linhas) else "")
             cand = re.sub(r'^\d+\s*[-–]?\s*', '', cand).strip()
@@ -105,17 +105,15 @@ def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
 
     atos_brutos = []
 
-    # 2. Varredura linha a linha de todos os blocos de cursos
     for i, linha in enumerate(linhas):
         match_curso = PADRAO_CURSO_TECNICO.search(linha)
         if match_curso:
             curso_nome = linha.strip()
 
-            # Pega as 9 linhas subsequentes que compõem o bloco do ato
+            # Agrupa as 10 linhas que descrevem este curso
             bloco_linhas = linhas[i: i + 10]
             bloco_texto = " ".join(bloco_linhas)
 
-            # Município específico do curso (se houver no bloco, senão usa o da mantida)
             municipio_curso = municipio_padrao
             match_mun = re.search(r'MUNIC[ÍI]PIO(?:\s+DO\s+CURSO)?\s*:\s*([^:\n\r]+)', bloco_texto, re.IGNORECASE)
             if match_mun:
@@ -123,26 +121,22 @@ def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
                 if m_cand and len(m_cand) > 2:
                     municipio_curso = m_cand
 
-            # Ato Regulatório
             ato_reg = "AUTORIZAÇÃO"
             for a in ["RENOVAÇÃO DE RECONHECIMENTO", "RECONHECIMENTO", "RENOVAÇÃO DE AUTORIZAÇÃO", "AUTORIZAÇÃO", "CREDENCIAMENTO"]:
                 if a in bloco_texto.upper():
                     ato_reg = a
                     break
 
-            # Situação
             situacao = "REGULAR"
             if "NÃO AUTORIZADO" in bloco_texto.upper():
-                continue # Não cadastra atos rejeitados
+                continue
             elif "VENCIDO" in bloco_texto.upper():
                 situacao = "VENCIDO"
 
-            # Modelo e Número do Documento
             modelo_doc = "Portaria" if "PORTARIA" in bloco_texto.upper() else "Resolução CEE/MT"
-            match_doc = re.search(r'(?:PORTARIA|RESOLUÇÃO|PARECER)\s*(?:CEE/MT)?\s*(?:Nº|N°|NUMERO)?\s*([0-9]+[0-9\/\-\.]+)', bloco_texto, re.IGNORECASE)
+            match_doc = re.search(r'(?:PORTARIA|RESOLUÇÃO|PARECER)\s*(?:CEE/MT)?\s*(?:Nº|N°|NUMERO)?\s*([0-9\/\-\.]+)', bloco_texto, re.IGNORECASE)
             num_doc = match_doc.group(0).strip() if match_doc else modelo_doc
 
-            # Validade
             datas = re.findall(r'\b\d{2}/\d{2}/\d{4}\b', bloco_texto)
             if len(datas) >= 2:
                 validade = f"{datas[0]} a {datas[1]}"
@@ -151,9 +145,8 @@ def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
             else:
                 validade = "Não especificada"
 
-            # Publicação no Diário Oficial e Página
             data_pub = datas[2] if len(datas) >= 3 else (datas[0] if datas else "")
-            match_pag = re.search(r'(?:P[ÁA]G\.?|P[ÁA]GINA)\s*([0-9]+)', bloco_texto, re.IGNORECASE)
+            match_pag = re.search(r'(?:P[ÁA]G\.?|P[ÁA]GINA)\s*(\d+)', bloco_texto, re.IGNORECASE)
             pag_pub = match_pag.group(1).strip() if match_pag else ""
 
             dt_fim = converter_data_fim(validade, data_pub)
@@ -173,21 +166,16 @@ def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
                 '_data_referencia': dt_fim
             })
 
-    # ==========================================================================
-    # 4. REGRA MANDATÓRIA: ATO MAIS RECENTE POR (MUNICÍPIO + CURSO)
-    # ==========================================================================
+    # Regra: Mantém somente o ato mais recente por (Município + Curso)
     atos_consolidados = {}
     for item in atos_brutos:
         chave = f"{normalizar_texto(item['Municipio_Curso'])}_{normalizar_texto(item['Curso'])}"
-
         if chave not in atos_consolidados:
             atos_consolidados[chave] = item
         else:
-            # Se já existe o curso nesta cidade, mantém apenas o de data mais recente
             if item['_data_referencia'] > atos_consolidados[chave]['_data_referencia']:
                 atos_consolidados[chave] = item
 
-    # Remove o campo interno de ordenação antes de retornar
     resultado_final = []
     for item in atos_consolidados.values():
         item.pop('_data_referencia', None)
@@ -196,7 +184,7 @@ def extrair_atos_completos_e_mais_recentes(texto_completo, cod):
     return resultado_final
 
 # ==============================================================================
-# 5. TRABALHADOR DE RASPAGEM COM CAPTURA REAL DO PDF
+# 4. DISPARO ROBUSTO DO CLIQUE (COM BYPASS DE ELEMENT IS NOT VISIBLE)
 # ==============================================================================
 async def interceptar_requisicoes(route):
     if route.request.resource_type in ["image", "media", "font"]:
@@ -204,6 +192,35 @@ async def interceptar_requisicoes(route):
     else:
         await route.continue_()
 
+async def clicar_imprimir_pdf_sem_travar(page):
+    """Clica no botão de imprimir mesmo se o CSS estiver ocultando ou em aba de fundo."""
+    seletor = "input[value='IMPRIMIR PDF'], input[name*='BTNIMPRIMIR'], input[name*='BTIMPRIMIR'], input[id*='BTNIMPRIMIR']"
+    
+    # 1. Tenta clique forçado (ignora checks de visibilidade do Playwright)
+    try:
+        btn = page.locator(seletor).first
+        await btn.click(force=True, timeout=2000)
+        return True
+    except Exception:
+        pass
+
+    # 2. Se falhar, executa o click via injeção direta de JavaScript no DOM
+    try:
+        clicado = await page.evaluate("""() => {
+            const el = document.querySelector("input[value='IMPRIMIR PDF'], input[name*='BTNIMPRIMIR'], input[name*='BTIMPRIMIR'], input[id*='BTNIMPRIMIR']");
+            if (el) {
+                el.click();
+                return true;
+            }
+            return false;
+        }""")
+        return clicado
+    except Exception:
+        return False
+
+# ==============================================================================
+# 5. TRABALHADOR DE VARREDURA
+# ==============================================================================
 async def processar_escola(sem, context, cod, idx, total, session_http):
     async with sem:
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
@@ -226,38 +243,43 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                 await page.close()
                 return
 
-            await btn_atos.click(timeout=4000)
+            # Abre a aba de atos da instituição
+            await btn_atos.click(force=True, timeout=3000)
             await asyncio.sleep(0.4)
-            await btn_atos.click(timeout=4000)
-
-            btn_pdf = page.locator("input[value='IMPRIMIR PDF'], input[name*='BTIMPRIMIR'], input[id*='BTIMPRIMIR']")
-            try:
-                await btn_pdf.first.wait_for(state="attached", timeout=5000)
-            except Exception:
-                await page.close()
-                return
+            await btn_atos.click(force=True, timeout=3000)
+            await page.wait_for_timeout(1500)
 
             caminho_pdf = os.path.join(PASTA_PDFS, f"atos_inst_{cod}.pdf")
 
-            # Faz o download do relatório completo do CEE-MT
+            # Dispara o download e aciona o clique blindado
+            sucesso_download = False
             try:
-                async with page.expect_download(timeout=10000) as download_info:
-                    await btn_pdf.first.click(timeout=4000)
+                async with page.expect_download(timeout=8000) as download_info:
+                    clicou = await clicar_imprimir_pdf_sem_travar(page)
+                    if not clicou:
+                        await page.close()
+                        return
                 download = await download_info.value
                 await download.save_as(caminho_pdf)
+                sucesso_download = True
             except Exception:
-                async with context.expect_page(timeout=10000) as new_page_info:
-                    await btn_pdf.first.click(timeout=4000)
-                pdf_page = await new_page_info.value
-                await pdf_page.wait_for_load_state("networkidle")
-                with open(caminho_pdf, "wb") as f:
-                    f.write((await pdf_page.content()).encode('utf-8'))
-                await pdf_page.close()
+                # Tenta capturar se abriu em nova aba (popup)
+                try:
+                    async with context.expect_page(timeout=6000) as new_page_info:
+                        await clicar_imprimir_pdf_sem_travar(page)
+                    pdf_page = await new_page_info.value
+                    await pdf_page.wait_for_load_state("networkidle")
+                    with open(caminho_pdf, "wb") as f:
+                        f.write((await pdf_page.content()).encode('utf-8'))
+                    await pdf_page.close()
+                    sucesso_download = True
+                except Exception:
+                    pass
 
             await page.close()
 
-            # Processamento de todas as páginas do PDF
-            if os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
+            # Se baixou o PDF oficial, extrai todas as páginas
+            if sucesso_download and os.path.exists(caminho_pdf) and os.path.getsize(caminho_pdf) > 1000:
                 reader_doc = PdfReader(caminho_pdf)
                 texto_completo = "\n".join([(p.extract_text() or "") for p in reader_doc.pages])
 
@@ -280,9 +302,9 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                             }
                             async with session_http.post(URL_WEBHOOK_DOCS, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
                                 if resp.status == 200:
-                                    print(f"  ☁️ {len(atos)} curso(s) do cód. {cod} gravados com sucesso na Planilha!")
+                                    print(f"  ☁️ {len(atos)} curso(s) do cód. {cod} gravados na Planilha Google!")
                                 else:
-                                    print(f"  ⚠️ Retorno HTTP {resp.status} do Google Sheets para o cód. {cod}")
+                                    print(f"  ⚠️ Retorno HTTP {resp.status} do Google Sheets para cód. {cod}")
                         except Exception as e_envio:
                             print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
                 else:
@@ -296,7 +318,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
             print(f"  ⏩ Avançando cód. {cod}: {err}")
 
 # ==============================================================================
-# 6. EXECUÇÃO PARALELA
+# 6. EXECUÇÃO PARALELA (4 NAVEGADORES)
 # ==============================================================================
 async def main():
     sem = asyncio.Semaphore(4)
