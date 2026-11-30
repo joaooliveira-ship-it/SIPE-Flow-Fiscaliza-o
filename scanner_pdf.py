@@ -404,7 +404,7 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
 # 5. EXECUÇÃO PARALELA (4 NAVEGADORES)
 # ==============================================================================
 async def main():
-  sem = asyncio.Semaphore(4)
+  sem = asyncio.Semaphore(6)
 
   async with async_playwright() as p:
     browser = await p.chromium.launch(
