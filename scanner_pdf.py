@@ -89,7 +89,7 @@ def identificar_modalidade(ato_bruto):
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     try:
         reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
-        paginas = [p.extract_text() or "" for p in reader.pages]
+        paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
         texto_completo = "\n".join(paginas)
     except Exception as e:
         print(f"  ❌ Erro ao ler PDF: {e}")
@@ -220,21 +220,27 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 "_dt_fim": dt_fim_ref
             })
 
-    # 3. Consolidação: Ato mais recente por (Município + Curso)
+    # 3. Consolidação: ato com a DATA DE PUBLICAÇÃO mais recente
+    #    para cada combinação de MUNICÍPIO + CURSO.
     consolidados = {}
     for item in linhas_extraidas:
-        chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
-        if chave not in consolidados:
-            consolidados[chave] = item
-        else:
-            if item["_dt_fim"] > consolidados[chave]["_dt_fim"]:
-                consolidados[chave] = item
+        chave = (normalizar(item["Municipio_Curso"]), normalizar(item["Curso"]))
+        try:
+            data_item = datetime.strptime(item["Data_Publicacao"], "%d/%m/%Y")
+        except (TypeError, ValueError):
+            data_item = datetime(1900, 1, 1)
 
-    saida = list(consolidados.values())
+        if chave not in consolidados:
+            consolidados[chave] = (data_item, item)
+        elif data_item > consolidados[chave][0]:
+            consolidados[chave] = (data_item, item)
+
+    saida = [registro for _, registro in consolidados.values()]
     for s in saida:
         s.pop("_dt_fim", None)
 
     return saida
+
 
 
 # ==============================================================================
