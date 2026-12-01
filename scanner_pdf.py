@@ -23,9 +23,6 @@ codigos = [ID_INSTITUICAO_TESTE]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
-# Memória global para evitar contaminação cadastral entre instituições
-ATOS_REGISTRADOS_GLOBAL = {}
-
 
 # ==============================================================================
 # 1. IDENTIFICADOR DE MODALIDADES TÉCNICAS
@@ -90,11 +87,9 @@ def identificar_modalidade(ato_bruto):
 # 2. PARSER DAS 29 PÁGINAS COM CONSOLIDAÇÃO DO MAIS RECENTE POR (MUNICÍPIO + CURSO)
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
-    global ATOS_REGISTRADOS_GLOBAL
-
     try:
-        reader = PdfReader(io.BytesIO(conteudo_pdf_bytes), strict=False)
-        paginas = [p.extract_text() or "" for p in reader.pages]
+        reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
+        paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
         texto_completo = "\n".join(paginas)
     except Exception as e:
         print(f"  ❌ Erro ao ler PDF: {e}")
@@ -132,7 +127,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         if not modalidade:
             continue
 
-        # Situação (texto cru capturado após Situação:)
+        # Situação (captura o texto cru exatamente como está após Situação:)
         m_sit = re.search(r"Situa[çc][ãa]o\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         situacao = ""
         if m_sit:
@@ -212,18 +207,6 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         cursos = list(dict.fromkeys(cursos))
         for c_final in cursos:
-            # Trava de segurança: barreira contra contaminação cadastral
-            if num_doc != "S/N" and data_pub:
-                chave_ato_global = (normalizar(num_doc), data_pub, normalizar(c_final))
-                instituicao_dona = ATOS_REGISTRADOS_GLOBAL.get(chave_ato_global)
-
-                if instituicao_dona is not None and instituicao_dona != cod:
-                    print(f"  ⚠️ [TRAVA DE SEGURANÇA] Ato descartado por erro cadastral do SIGEDUCA:")
-                    print(f"     Doc nº {num_doc} ({data_pub}) para o curso '{c_final}' pertence originalmente à instituição {instituicao_dona}.")
-                    continue
-                else:
-                    ATOS_REGISTRADOS_GLOBAL[chave_ato_global] = cod
-
             linhas_extraidas.append({
                 "Codigo_Instituicao": cod,
                 "Nome_Instituicao": nome_instituicao,
@@ -251,7 +234,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave]:
+        elif data_item > consolidados[chave][0]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
