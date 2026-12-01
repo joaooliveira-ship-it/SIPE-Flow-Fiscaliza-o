@@ -1,377 +1,375 @@
 import asyncio
 from datetime import datetime
+import io
 import os
 import re
 import unicodedata
 import aiohttp
-import pandas as pd
 from playwright.async_api import async_playwright
 from pypdf import PdfReader
 
 
-def normalizar_texto(txt):
+def normalizar(txt):
   if not txt:
-    return ""
-  return "".join(
+    return ''
+  return ''.join(
       c
-      for c in unicodedata.normalize("NFD", str(txt))
-      if unicodedata.category(c) != "Mn"
+      for c in unicodedata.normalize('NFD', str(txt))
+      if unicodedata.category(c) != 'Mn'
   ).upper().strip()
 
 
-# 1. CARREGAMENTO DOS CÓDIGOS DO CEE/MT
-arquivos_na_raiz = os.listdir(".")
-arquivo_pdf = None
-for nome in arquivos_na_raiz:
-  nome_norm = normalizar_texto(nome)
-  if nome.lower().endswith(".pdf") and (
-      "CODIG" in nome_norm or "ESCOL" in nome_norm
-  ):
-    arquivo_pdf = nome
-    break
+# ==============================================================================
+# 1. AS 13 PALAVRAS-CHAVE OBRIGATÓRIAS DE ATOS REGULATÓRIOS
+# ==============================================================================
+PALAVRAS_CHAVES_ORIGINAIS = [
+    'AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE',
+    'AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE',
+    'AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE',
+    'AUTORIZAÇÃO PARA TURMAS ESPECIAIS',
+    'AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE',
+    'AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE SEDE',
+    'AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE',
+    (
+        'AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE'
+        ' CONVALIDAÇÃO DE ESTUDOS'
+    ),
+    (
+        'AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE'
+        ' CONVALIDAÇÃO DE ESTUDOS'
+    ),
+    'AUTORIZAÇÃO PARA TURMAS ESPECIAIS CONVALIDAÇÃO DE ESTUDOS',
+    (
+        'AUTORIZAÇÃO ED. PROFISSIONAL ENSINO MEDIO INTEGRADO CONVALIDAÇÃO DE'
+        ' ESTUDOS'
+    ),
+    'ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD',
+    (
+        'AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE'
+        ' SEDE CONVALIDAÇÃO DE ESTUDOS'
+    ),
+]
 
-if not arquivo_pdf:
-  pdfs = [f for f in arquivos_na_raiz if f.lower().endswith(".pdf")]
-  if pdfs:
-    arquivo_pdf = pdfs[0]
+# Tabela normalizada para comparação sem falha de acento ou pontuação
+PALAVRAS_NORM = {
+    normalizar(re.sub(r'[^A-Z0-9]', '', normalizar(p))): p
+    for p in PALAVRAS_CHAVES_ORIGINAIS
+}
 
-if not arquivo_pdf or not os.path.exists(arquivo_pdf):
-  raise FileNotFoundError(
-      "❌ Arquivo PDF com os códigos das instituições não foi localizado."
+# URL do Webhook do Google Sheets
+URL_PLANILHA = (
+    os.environ.get('URL_GOOGLE_PLANILHA')
+    or os.environ.get('WEBHOOK_DOCS_URL')
+    or ''
+)
+
+if not URL_PLANILHA:
+  print('⚠️ AVISO: URL_GOOGLE_PLANILHA não identificada nos Secrets.')
+else:
+  print('🔗 Conexão com Google Planilhas identificada.')
+
+# Carrega os códigos das instituições
+arquivos = os.listdir('.')
+pdf_codigos = next(
+    (
+        f
+        for f in arquivos
+        if f.lower().endswith('.pdf')
+        and ('CODIG' in normalizar(f) or 'ESCOL' in normalizar(f))
+    ),
+    None,
+)
+
+if not pdf_codigos:
+  pdf_codigos = next(
+      (f for f in arquivos if f.lower().endswith('.pdf')), 'albert.pdf'
   )
 
-print(f"📖 Lendo códigos de: '{arquivo_pdf}'...")
-codigos_instituicoes = []
+codigos = []
+if os.path.exists(pdf_codigos):
+  r = PdfReader(pdf_codigos)
+  for pag in r.pages:
+    for n in re.findall(r'\b\d{1,5}\b', pag.extract_text() or ''):
+      num = int(n)
+      if 1 <= num <= 99999:
+        codigos.append(num)
+  codigos = list(dict.fromkeys(codigos))
 
-reader = PdfReader(arquivo_pdf)
-for pag in reader.pages:
-  txt = pag.extract_text() or ""
-  for n in re.findall(r"\b\d{1,5}\b", txt):
-    num = int(n)
-    if 1 <= num <= 99999:
-      codigos_instituicoes.append(num)
-
-codigos_instituicoes = list(dict.fromkeys(codigos_instituicoes))
-print(f"✅ Total: {len(codigos_instituicoes)} cadastros carregados!\n")
-
-# CORREÇÃO CIRÚRGICA 1: Captura unificada da Secret do GitHub
-URL_WEBHOOK_PLANILHA = (
-    os.environ.get("URL_GOOGLE_PLANILHA")
-    or os.environ.get("WEBHOOK_DOCS_URL")
-    or ""
-)
-
-PASTA_PDFS = "documentos_pdf_oficiais"
-os.makedirs(PASTA_PDFS, exist_ok=True)
-
-PADRAO_CURSO_TECNICO = re.compile(
-    r"(?:TECNICO\s+EM|T[EÉ]CNIC[OA]\s+EM|ESPECIALIZA[CÇ][AÃ]O.*T[EÉ]CNIC[OA])",
-    re.IGNORECASE,
-)
-
-todos_atos_coletados = []
-lock = asyncio.Lock()
+print(f'📖 {len(codigos)} instituições na fila de extração.\n')
 
 
-# 2. COMPARADOR DE VIGÊNCIA (RETÉM O MAIS RECENTE)
-def converter_data_fim(texto_validade, texto_pub):
-  datas = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", str(texto_validade or ""))
-  if datas:
-    try:
-      return datetime.strptime(datas[-1], "%d/%m/%Y")
-    except Exception:
-      pass
-  datas_pub = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", str(texto_pub or ""))
-  if datas_pub:
-    try:
-      return datetime.strptime(datas_pub[-1], "%d/%m/%Y")
-    except Exception:
-      pass
-  return datetime(1900, 1, 1)
-
-
-# 3. EXTRAÇÃO DO PDF (MAPEAMENTO EXATO DAS SUAS 11 COLUNAS)
-def extrair_atos_do_pdf(caminho_arquivo, cod):
+# ==============================================================================
+# 2. PARSER DO ALBERT.PDF (MAPEAMENTO DIRETO DAS 11 COLUNAS)
+# ==============================================================================
+def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
-    with open(caminho_arquivo, "rb") as f:
-      if not f.read(5).startswith(b"%PDF"):
-        return []
-    reader_doc = PdfReader(caminho_arquivo)
-    texto_completo = "\n".join(
-        [(p.extract_text() or "") for p in reader_doc.pages]
-    )
+    reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
+    texto_completo = '\n'.join([p.extract_text() or '' for p in reader.pages])
   except Exception:
     return []
 
   if not texto_completo.strip():
     return []
 
-  linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
+  # 1. Identifica Nome da Instituição (Coluna B) e Município Sede no cabeçalho da página 1
+  nome_instituicao = f'Instituição Cód. {cod}'
+  municipio_sede = 'CUIABÁ'
 
-  # --------------------------------------------------------------------------
-  # 1. NOME DA INSTITUIÇÃO (CORREÇÃO DA COLUNA B)
-  # --------------------------------------------------------------------------
-  nome_escola = f"Instituição Cód. {cod}"
-  municipio_escola = "CUIABÁ"
+  m_inst = re.search(
+      r'Institui[çc][ãa]o\s*:\s*([^\n\r]+)', texto_completo, re.IGNORECASE
+  )
+  if m_inst:
+    cand_nome = m_inst.group(1).strip()
+    cand_nome = re.split(
+        r'Munic[íi]pio|Mantenedora|CNPJ', cand_nome, flags=re.IGNORECASE
+    ).strip()
+    if cand_nome and len(cand_nome) > 3:
+      nome_instituicao = cand_nome
 
-  # Procura especificamente a mantida cadastrada
-  for idx, l in enumerate(linhas[:50]):
-    l_u = l.upper()
-    if (
-        "IDENTIFICAÇÃO DA MANTIDA:" in l_u
-        or "UNIDADE ESCOLAR:" in l_u
-        or "MANTIDA:" in l_u
-    ):
-      partes = re.split(
-          r"IDENTIFICAÇÃO DA MANTIDA:|UNIDADE ESCOLAR:|MANTIDA:",
-          l,
-          flags=re.IGNORECASE,
-      )
-      cand = (
-          partes[-1].strip()
-          if len(partes) > 1 and partes[-1].strip()
-          else (linhas[idx + 1] if idx + 1 < len(linhas) else "")
-      )
-      cand = re.sub(r"^\d+\s*[-–]?\s*", "", cand).strip()
-      cand = re.split(r"MUNIC[ÍI]PIO", cand, flags=re.IGNORECASE)[0].strip()
+  m_mun_sede = re.search(
+      r'Munic[íi]pio\s*:\s*([^\n\r]+)', texto_completo[:1000], re.IGNORECASE
+  )
+  if m_mun_sede:
+    cand_mun = m_mun_sede.group(1).strip()
+    cand_mun = re.split(
+        r'CNPJ|Tipo|Data', cand_mun, flags=re.IGNORECASE
+    ).strip()
+    if cand_mun:
+      municipio_sede = cand_mun.upper()
 
-      # Rejeita cabeçalhos de processos
-      if (
-          cand
-          and not cand.isdigit()
-          and len(cand) > 3
-          and not cand.upper().startswith("ATO DE")
-          and not cand.upper().startswith("AUTORIZAÇÃO")
-      ):
-        nome_escola = cand
+  # 2. Divide os blocos de Ato (Delimitados pela palavra "Ato" ou "Ato Antigo")
+  blocos = re.split(r'\n(?=Ato\b|Ato Antigo\b)', texto_completo)
+  linhas_extraidas = []
+
+  for bloco in blocos:
+    # Captura Ato Regulatório
+    m_ato = re.search(
+        r'Ato Regulatório\s*:\s*([^\n\r]+)', bloco, re.IGNORECASE
+    )
+    if not m_ato:
+      continue
+
+    ato_reg_bruto = m_ato.group(1).strip()
+    ato_reg_bruto = re.split(
+        r'Situa[çc][ãa]o', ato_reg_bruto, flags=re.IGNORECASE
+    ).strip()
+
+    # Validação do Ato com a lista de palavras-chave
+    ato_limpo_comparacao = normalizar(re.sub(r'[^A-Z0-9]', '', ato_reg_bruto))
+    ato_oficial_encontrado = None
+
+    for chave_norm, texto_original in PALAVRAS_NORM.items():
+      if chave_norm in ato_limpo_comparacao or ato_limpo_comparacao in chave_norm:
+        ato_oficial_encontrado = texto_original
         break
 
-  for idx, l in enumerate(linhas[:50]):
-    l_u = l.upper()
-    if "MUNICÍPIO:" in l_u or "MUNICIPIO:" in l_u:
-      partes_m = l.split(":", 1)
-      cand_m = partes_m[1].strip() if len(partes_m) > 1 else ""
-      if cand_m:
-        cand_m = re.split(r"[-–/]", cand_m)[0].strip().upper()
-        if (
-            cand_m
-            and len(cand_m) > 2
-            and not any(x in cand_m for x in ["ATO", "CURSO", "RESOLU"])
-        ):
-          municipio_escola = cand_m
-          break
+    # Se não for uma das modalidades técnicas definidas, descarta o bloco
+    if not ato_oficial_encontrado:
+      continue
 
-  # --------------------------------------------------------------------------
-  # 2. EXTRAÇÃO DOS CURSOS E ATOS (CORREÇÕES DAS COLUNAS E, H E K)
-  # --------------------------------------------------------------------------
-  atos_brutos = []
+    # Coluna F: Situação
+    m_sit = re.search(
+        r'Situa[çc][ãa]o\s*:\s*([^\n\r]+)', bloco, re.IGNORECASE
+    )
+    situacao = 'REGULAR'
+    if m_sit:
+      sit_cand = m_sit.group(1).strip().upper()
+      if 'VENCIDO' in sit_cand:
+        situacao = 'VENCIDO'
+      elif 'AUTORIZADO' in sit_cand or 'REGULAR' in sit_cand:
+        situacao = 'REGULAR'
 
-  for i, linha in enumerate(linhas):
-    if PADRAO_CURSO_TECNICO.search(linha):
-      curso_nome = linha.strip()
-      bloco_linhas = linhas[max(0, i - 4) : min(len(linhas), i + 14)]
-      contexto = " \n ".join(bloco_linhas)
+    # Coluna G: Modelo de Documento
+    m_mod = re.search(
+        r'Modelo de Documento\s*:\s*([^\n\r]+)', bloco, re.IGNORECASE
+    )
+    modelo_doc = 'ATO DE AUTORIZAÇÃO DE CURSO'
+    if m_mod:
+      cand_mod = m_mod.group(1).strip()
+      cand_mod = re.split(
+          r'Munic[íi]pio|Data|Nº', cand_mod, flags=re.IGNORECASE
+      ).strip()
+      if cand_mod:
+        modelo_doc = cand_mod
 
-      # COLUNA E: Captura o texto completo do Ato Regulatório
-      ato_reg = ""
-      for b_linha in bloco_linhas:
-        if "ATO REGULATÓRIO:" in b_linha.upper():
-          partes_ato = re.split(
-              r"ATO REGULAT[OÓ]RIO\s*:", b_linha, flags=re.IGNORECASE
-          )
-          if len(partes_ato) > 1 and partes_ato[1].strip():
-            ato_reg = partes_ato[1].strip()
-          break
-      if not ato_reg:
-        m_ato = re.search(
-            r"ATO REGULAT[OÓ]RIO\s*:\s*([^\n\r]+)", contexto, re.IGNORECASE
-        )
-        ato_reg = (
-            m_ato.group(1).strip()
-            if m_ato
-            else "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E"
-            " SUBSEQUENTE"
-        )
+    # Coluna C: Município do Curso
+    m_mun_c = re.search(
+        r'Munic[íi]pio do Curso\s*:\s*([^\n\r]+)', bloco, re.IGNORECASE
+    )
+    municipio_curso = municipio_sede
+    if m_mun_c:
+      cand_mc = m_mun_c.group(1).strip()
+      cand_mc = re.split(
+          r'Data|Nº|Validade', cand_mc, flags=re.IGNORECASE
+      ).strip()
+      if cand_mc and len(cand_mc) > 2:
+        municipio_curso = cand_mc.upper()
 
-      # Situação
-      situacao = "REGULAR"
-      if (
-          "NÃO AUTORIZADO" in contexto.upper()
-          or "NAO AUTORIZADO" in contexto.upper()
-      ):
-        continue
-      elif "VENCIDO" in contexto.upper():
-        situacao = "VENCIDO"
+    # Coluna H: Nº Documento
+    m_num = re.search(
+        r'N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.]+)', bloco, re.IGNORECASE
+    )
+    num_doc = m_num.group(1).strip() if m_num else 'S/N'
 
-      # Município
-      mun_curso = municipio_escola
-      match_mun = re.search(
-          r"MUNIC[ÍI]PIO(?:\s+DO\s+CURSO)?\s*:\s*([^:\n\r]+)",
-          contexto,
-          re.IGNORECASE,
-      )
-      if match_mun:
-        m_c = (
-            re.split(
-                r"(?:ATO|SITUAÇÃO|CURSO|MODELO|Nº|VALIDADE)",
-                match_mun.group(1),
-                flags=re.IGNORECASE,
-            )[0]
-            .strip()
-            .upper()
-        )
-        if m_c and len(m_c) > 2:
-          mun_curso = m_c
+    # Coluna J: Data de Publicação
+    m_pub = re.search(
+        r'Data de Publica[çc][ãa]o\s*:\s*(\d{2}/\d{2}/\d{4})',
+        bloco,
+        re.IGNORECASE,
+    )
+    data_pub = m_pub.group(1).strip() if m_pub else ''
 
-      # COLUNA G: Modelo de Documento
-      modelo_doc = (
-          "Portaria" if "PORTARIA" in contexto.upper() else "Resolução CEE/MT"
-      )
+    # Coluna I: Validade
+    m_val = re.search(
+        r'Validade\s*:\s*(\d{2}/\d{2}/\d{4})\s*(?:[àaA-Z\s]+)?\s*(\d{2}/\d{2}/\d{4})?',
+        bloco,
+        re.IGNORECASE,
+    )
+    validade = 'Não especificada'
+    dt_fim_ref = datetime(1900, 1, 1)
 
-      # COLUNA H: Número real do Documento (ex: 114/2012, 145/2018)
-      num_doc = ""
-      m_num_label = re.search(
-          r"(?:N[º°\.]?\s*DOCUMENTO|NUMERO\s*DOCUMENTO)\s*:\s*([0-9\/\-\.]+)",
-          contexto,
-          re.IGNORECASE,
-      )
-      if m_num_label:
-        num_doc = m_num_label.group(1).strip()
-      else:
-        # Busca padrão numérico específico com ano: ex 114/2012
-        m_num_regex = re.search(r"\b\d{1,4}\s*[\/-]\s*\d{4}\b", contexto)
-        if m_num_regex:
-          num_doc = m_num_regex.group(0).replace(" ", "").strip()
-        else:
-          num_doc = "S/N"
-
-      # Validade
-      datas_val = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", contexto)
-      dt_fim_ref = datetime(1900, 1, 1)
-
-      if len(datas_val) >= 2:
+    if m_val:
+      d_ini = m_val.group(1)
+      d_fim = m_val.group(2)
+      if d_ini and d_fim:
+        validade = f'{d_ini} a {d_fim}'
         try:
-          d1 = datetime.strptime(datas_val[0], "%d/%m/%Y")
-          d2 = datetime.strptime(datas_val[1], "%d/%m/%Y")
-          if d1 > d2:
-            d1, d2 = d2, d1
-          validade = f"{d1.strftime('%d/%m/%Y')} a {d2.strftime('%d/%m/%Y')}"
-          dt_fim_ref = d2
-        except Exception:
-          validade = f"{datas_val[0]} a {datas_val[1]}"
-      elif len(datas_val) == 1:
-        validade = f"Até {datas_val[0]}"
-        try:
-          dt_fim_ref = datetime.strptime(datas_val[0], "%d/%m/%Y")
+          dt_fim_ref = datetime.strptime(d_fim, '%d/%m/%Y')
         except Exception:
           pass
-      else:
-        validade = "Não especificada"
+      elif d_ini:
+        validade = f'Até {d_ini}'
+        try:
+          dt_fim_ref = datetime.strptime(d_ini, '%d/%m/%Y')
+        except Exception:
+          pass
 
-      # Data de Publicação
-      data_pub = ""
-      m_pub = re.search(
-          r"DATA\s+(?:DE\s+)?PUBLICA[CÇ][AÃ]O\s*:\s*(\d{2}/\d{2}/\d{4})",
-          contexto,
-          re.IGNORECASE,
+    # Coluna K: Pág.
+    m_pag = re.search(
+        r'P[áa]gina da Publica[çc][ãa]o\s*:\s*([0-9\/\-\s]+)',
+        bloco,
+        re.IGNORECASE,
+    )
+    pag_pub = m_pag.group(1).strip() if m_pag else ''
+
+    # Coluna D: Cursos (Varre todos os cursos técnicos autorizados dentro deste bloco)
+    cursos_encontrados = []
+    linhas_bloco = [l.strip() for l in bloco.splitlines() if l.strip()]
+
+    for idx_l, linha_txt in enumerate(linhas_bloco):
+      l_norm = normalizar(linha_txt)
+      # Se for curso técnico ou se estiver logo após a linha 'Curso:'
+      if (
+          'TECNICO EM' in l_norm
+          or 'TÉCNICO EM' in l_norm
+          or 'ESPECIALIZA' in l_norm
+      ):
+        # Remove eventuais prefixos de eixos ou setas
+        curso_limpo = re.split(r'>', linha_txt)[-1].strip()
+        cursos_encontrados.append(curso_limpo)
+
+    cursos_encontrados = list(dict.fromkeys(cursos_encontrados))
+
+    # Se não achou na busca estrita de linha, tenta pelo rótulo 'Curso:'
+    if not cursos_encontrados:
+      m_curso_rot = re.search(
+          r'Curso\s*:\s*([^\n\r]+)', bloco, flags=re.IGNORECASE
       )
-      if m_pub:
-        data_pub = m_pub.group(1).strip()
-      elif len(datas_val) >= 3:
-        data_pub = datas_val[2]
+      if m_curso_rot:
+        cand_c = m_curso_rot.group(1).strip()
+        if (
+            'TECNICO' in normalizar(cand_c)
+            or 'PROFISSIONAL' in normalizar(cand_c)
+        ):
+          cursos_encontrados.append(re.split(r'>', cand_c)[-1].strip())
 
-      # COLUNA K: Página da Publicação
-      pag_pub = ""
-      m_pag = re.search(
-          r"(?:P[ÁA]G\.?|P[ÁA]GINA|PAG)\s*[:\.]?\s*(\d+)",
-          contexto,
-          re.IGNORECASE,
-      )
-      if m_pag:
-        pag_pub = m_pag.group(1).strip()
+    # Se não houver curso técnico, não grava
+    if not cursos_encontrados:
+      continue
 
-      atos_brutos.append({
-          "Codigo_Instituicao": cod,
-          "Nome_Instituicao": nome_escola,
-          "Municipio_Curso": mun_curso,
-          "Curso": curso_nome,
-          "Ato_Regulatorio": ato_reg,
-          "Situacao": situacao,
-          "Modelo_Documento": modelo_doc,
-          "Numero_Documento": num_doc,
-          "Validade": validade,
-          "Data_Publicacao": data_pub,
-          "Pagina_Publicacao": pag_pub,
-          "_data_referencia": dt_fim_ref,
+    # Para cada curso técnico identificado, gera um registro
+    for curso_final in cursos_encontrados:
+      linhas_extraidas.append({
+          'Codigo_Instituicao': cod,
+          'Nome_Instituicao': nome_instituicao,
+          'Municipio_Curso': municipio_curso,
+          'Curso': curso_final,
+          'Ato_Regulatorio': ato_oficial_encontrado,
+          'Situacao': situacao,
+          'Modelo_Documento': modelo_doc,
+          'Numero_Documento': num_doc,
+          'Validade': validade,
+          'Data_Publicacao': data_pub,
+          'Pagina_Publicacao': pag_pub,
+          '_dt_fim': dt_fim_ref,
       })
 
-  # Consolidação por vigência mais recente
-  atos_consolidados = {}
-  for item in atos_brutos:
-    chave = f"{normalizar_texto(item['Municipio_Curso'])}_{normalizar_texto(item['Curso'])}"
-    if chave not in atos_consolidados:
-      atos_consolidados[chave] = item
+  # 3. Consolidação: Mantém apenas o ato mais recente por (Município + Curso)
+  consolidados = {}
+  for item in linhas_extraidas:
+    chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
+    if chave not in consolidados:
+      consolidados[chave] = item
     else:
-      if (
-          item["_data_referencia"]
-          > atos_consolidados[chave]["_data_referencia"]
-      ):
-        atos_consolidados[chave] = item
+      if item['_dt_fim'] > consolidados[chave]['_dt_fim']:
+        consolidados[chave] = item
 
-  resultado = []
-  for item in atos_consolidados.values():
-    item.pop("_data_referencia", None)
-    resultado.append(item)
+  saida = list(consolidados.values())
+  for s in saida:
+    s.pop('_dt_fim', None)
 
-  return resultado
+  return saida
 
 
-# 4. RASPAGEM E ENVIO
-async def interceptar_requisicoes(route):
-  if route.request.resource_type in ["image", "media", "font"]:
-    await route.abort()
-  else:
-    await route.continue_()
-
-
+# ==============================================================================
+# 3. NAVEGAÇÃO E TRANSMISSÃO PARA A PLANILHA (SEM ARQUIVOS NO DISCO)
+# ==============================================================================
 async def processar_escola(sem, context, cod, idx, total, session_http):
   async with sem:
-    url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-    print(f"[{idx}/{total}] Consultando cód. {cod}...")
+    url = f'http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}'
+    print(f'[{idx}/{total}] Verificando cód. {cod}...')
 
     page = await context.new_page()
-    await page.route("**/*", interceptar_requisicoes)
+
+    # Otimização: ignora imagens e fontes pesadas
+    await page.route(
+        '**/*',
+        lambda route: (
+            route.abort()
+            if route.request.resource_type in ['image', 'font', 'media']
+            else route.continue_()
+        ),
+    )
 
     try:
-      await page.goto(url, timeout=22000)
-      await page.wait_for_load_state("domcontentloaded")
+      await page.goto(url, timeout=25000)
+      await page.wait_for_load_state('domcontentloaded')
 
-      conteudo = await page.content()
-      if "NENHUM REGISTRO" in conteudo.upper():
-        await page.close()
-        return
-
+      # Aguarda a renderização do botão de atos
       btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-      if await btn_atos.count() == 0:
+      try:
+        await btn_atos.wait_for(state='attached', timeout=8000)
+      except Exception:
         await page.close()
         return
 
-      await btn_atos.click(force=True, timeout=4000)
-      await asyncio.sleep(0.5)
-      await btn_atos.click(force=True, timeout=4000)
+      # Dispara a abertura da aba de atos
+      await btn_atos.click(force=True)
+      await asyncio.sleep(0.6)
+      await btn_atos.click(force=True)
 
-      seletor_btn_pdf = "input[value='IMPRIMIR PDF'], input[name*='BTNIMPRIMIR'], input[id*='BTNIMPRIMIR']"
+      # Aguarda a montagem do botão de impressão
+      seletor_btn_pdf = "input[value='IMPRIMIR PDF'], input[name*='BTNIMPRIMIR']"
       try:
         await page.wait_for_selector(
-            seletor_btn_pdf, state="attached", timeout=8000
+            seletor_btn_pdf, state='attached', timeout=9000
         )
       except Exception:
         await page.close()
         return
 
-      caminho_pdf = os.path.join(PASTA_PDFS, f"atos_inst_{cod}.pdf")
-      download_sucesso = False
-
+      # Captura o download do PDF em fluxo de memória
+      conteudo_pdf_bytes = None
       try:
         async with page.expect_download(timeout=10000) as download_info:
           await page.evaluate("""() => {
@@ -386,93 +384,74 @@ async def processar_escola(sem, context, cod, idx, total, session_http):
                         } catch(e) { return false; }
                     }""")
         download = await download_info.value
-        await download.save_as(caminho_pdf)
-        download_sucesso = True
+        caminho_temp = await download.path()
+        if caminho_temp and os.path.exists(caminho_temp):
+          with open(caminho_temp, 'rb') as f:
+            conteudo_pdf_bytes = f.read()
+          # Exclui o arquivo temporário do sistema de arquivos
+          os.remove(caminho_temp)
       except Exception:
         pass
 
       await page.close()
 
+      # Extração dos dados
       if (
-          download_sucesso
-          and os.path.exists(caminho_pdf)
-          and os.path.getsize(caminho_pdf) > 1000
+          conteudo_pdf_bytes
+          and len(conteudo_pdf_bytes) > 1000
+          and conteudo_pdf_bytes.startswith(b'%PDF')
       ):
-        atos = extrair_atos_do_pdf(caminho_pdf, cod)
+        atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
 
-        # CORREÇÃO CIRÚRGICA 2: Envio para o seu doPost(e)
-        if atos:
-          escola_nome = atos[0]["Nome_Instituicao"]
-          print(
-              f"  ⭐ Escola Técnica Confirmada (Cód. {cod} - {escola_nome}):"
-              f" {len(atos)} curso(s) mais recente(s)!"
-          )
-
-          async with lock:
-            todos_atos_coletados.extend(atos)
-
-          if URL_WEBHOOK_PLANILHA and session_http:
-            payload = {
-                "instituicao": cod,
-                "escola": escola_nome,
-                "dados": atos,  # 👈 Casa exatamente com seu: var listaAtos = corpo.dados
-            }
-            try:
-              async with session_http.post(
-                  URL_WEBHOOK_PLANILHA,
-                  json=payload,
-                  timeout=aiohttp.ClientTimeout(total=30),
-              ) as resp:
-                if resp.status == 200:
-                  print(
-                      f"  ☁️ {len(atos)} linha(s) gravada(s) na aba 'Atos' com"
-                      " sucesso!"
-                  )
-                else:
-                  print(f"  ⚠️ Retorno HTTP {resp.status} do Google Sheets")
-            except Exception as e_envio:
-              print(f"  ⚠️ Erro no envio ao Sheets: {e_envio}")
-        else:
-          # Exclui PDFs vazios ou de ensino fundamental/infantil
+        # Se houver atos técnicos, despacha imediatamente para a planilha
+        if atos and URL_PLANILHA and session_http:
+          payload = {
+              'instituicao': cod,
+              'escola': atos['Nome_Instituicao'],
+              'dados': atos,
+          }
           try:
-            os.remove(caminho_pdf)
-          except Exception:
-            pass
+            async with session_http.post(
+                URL_PLANILHA,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+              if resp.status == 200:
+                print(
+                    f"  ⭐ [Cód. {cod} - {atos['Nome_Instituicao']}]: {len(atos)}"
+                    " curso(s) gravado(s) na Planilha Docs!"
+                )
+          except Exception as e_post:
+            print(f'  ⚠️ Falha no envio do cód. {cod}: {e_post}')
 
-    except Exception as err:
+    except Exception:
       await page.close()
-      print(f"  ⏩ Avançando cód. {cod}: {err}")
 
 
-# 5. EXECUÇÃO PARALELA (5 NAVEGADORES)
+# ==============================================================================
+# 4. EXECUÇÃO PARALELA (6 NAVEGADORES)
+# ==============================================================================
 async def main():
   sem = asyncio.Semaphore(6)
 
   async with async_playwright() as p:
     browser = await p.chromium.launch(
         headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        args=['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
     )
     context = await browser.new_context(accept_downloads=True)
 
     async with aiohttp.ClientSession() as session_http:
-      total = len(codigos_instituicoes)
+      total = len(codigos)
       tarefas = [
           processar_escola(sem, context, cod, idx, total, session_http)
-          for idx, cod in enumerate(codigos_instituicoes, start=1)
+          for idx, cod in enumerate(codigos, start=1)
       ]
       await asyncio.gather(*tarefas)
 
     await browser.close()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
   asyncio.run(main())
-
-  if todos_atos_coletados:
-    df = pd.DataFrame(todos_atos_coletados)
-    df.to_excel("Atos_Detalhados_Todas_Colunas.xlsx", index=False)
-  print(
-      "\n🎉 Varredura finalizada! Todas as escolas técnicas foram gravadas na"
-      " Planilha Google."
-  )
+  print('\n🎉 Varredura concluída! Todos os dados enviados para a planilha.')
