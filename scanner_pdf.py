@@ -28,7 +28,7 @@ URL_PLANILHA = (
 )
 
 # 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96 (PELEGRINO CIPRIANI)
-codigos = [96]
+codigos = [1]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
@@ -117,7 +117,6 @@ def identificar_modalidade(ato_bruto):
     if "CONCOMITANTE" in norm_sem_espaco:
       return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE"
 
-  # Se for autorização com perfil profissional técnico
   if "AUTORIZACAO" in norm_sem_espaco and "PROFISSIONAL" in norm_sem_espaco:
     return ato_bruto.strip()
 
@@ -144,9 +143,10 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   )
   if m_inst:
     cand = m_inst.group(1).strip()
-    cand = re.split(
+    partes_nome = re.split(
         r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE
-    ).strip()
+    )
+    cand = partes_nome.strip()
     if len(cand) > 3:
       nome_instituicao = cand
 
@@ -155,7 +155,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   )
   if m_mun:
     cand_m = m_mun.group(1).strip()
-    cand_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE).strip()
+    partes_mun = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
+    cand_m = partes_mun.strip()
     if cand_m:
       municipio_sede = cand_m.upper()
 
@@ -195,9 +196,10 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
     if m_mod:
       cand_mod = m_mod.group(1).strip()
-      cand_mod = re.split(
+      partes_mod = re.split(
           r"Munic[íi]pio|Data|Nº", cand_mod, flags=re.IGNORECASE
-      ).strip()
+      )
+      cand_mod = partes_mod.strip()
       if cand_mod:
         modelo_doc = cand_mod
 
@@ -208,9 +210,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     municipio_curso = municipio_sede
     if m_mc:
       cand_mc = m_mc.group(1).strip()
-      cand_mc = re.split(
-          r"Data|Nº|Validade", cand_mc, flags=re.IGNORECASE
-      ).strip()
+      partes_mc = re.split(r"Data|Nº|Validade", cand_mc, flags=re.IGNORECASE)
+      cand_mc = partes_mc.strip()
       if len(cand_mc) > 2:
         municipio_curso = cand_mc.upper()
 
@@ -267,7 +268,6 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
       l_norm = normalizar(linha)
       if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
         cand_curso = re.sub(r"^[>\s]+", "", linha.strip())
-        # Filtra cabeçalhos genéricos
         if (
             "TECNICO" in normalizar(cand_curso)
             or "ESPECIALIZACAO" in normalizar(cand_curso)
@@ -294,7 +294,6 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
           "_dt_fim": dt_fim_ref,
       })
 
-  # Mantém o ato mais recente por par (Município + Curso)
   consolidados = {}
   for item in linhas_extraidas:
     chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
