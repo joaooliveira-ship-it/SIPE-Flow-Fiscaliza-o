@@ -19,6 +19,9 @@ def normalizar(txt):
   ).upper().strip()
 
 
+# ==============================================================================
+# 1. AS 14 PALAVRAS-CHAVE OBRIGATÓRIAS
+# ==============================================================================
 PALAVRAS_CHAVES_ORIGINAIS = [
     "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE",
     "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE",
@@ -68,6 +71,9 @@ codigos = [96]
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
+# ==============================================================================
+# 2. PARSER DO ALBERT.PDF (MAPEAMENTO DIRETO DAS 11 COLUNAS)
+# ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
     reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
@@ -272,6 +278,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   return saida
 
 
+# ==============================================================================
+# 3. NAVEGAÇÃO E ACIONAMENTO COM A CORREÇÃO DE VISIBILIDADE / DOM
+# ==============================================================================
 async def processar_escola(context, cod, session_http):
   url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
   print(f"[1/1] Consultando cód. {cod}...")
@@ -279,53 +288,54 @@ async def processar_escola(context, cod, session_http):
   page = await context.new_page()
 
   try:
-    await page.goto(url, timeout=30000)
+    await page.goto(url, timeout=35000)
     await page.wait_for_load_state("domcontentloaded")
 
+    # 1. Aguarda o botão da aba de atos existir no DOM
     btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-    await btn_atos.wait_for(state="visible", timeout=10000)
+    await btn_atos.wait_for(state="attached", timeout=12000)
 
     print("  👉 Abrindo aba de Atos da instituição...")
-    await btn_atos.click()
-    await asyncio.sleep(1)
-    await btn_atos.click()
+    await page.evaluate("""() => {
+            const b = document.querySelector("input[name='BTATOSDAINSTITUICAO']");
+            if (b) { b.click(); }
+        }""")
+    await asyncio.sleep(1.5)
 
-    seletor_btn_pdf = (
-        "input[value='IMPRIMIR PDF'], input[name*='BTNIMPRIMIR'],"
-        " input[id*='BTNIMPRIMIR']"
-    )
-    btn_pdf = page.locator(seletor_btn_pdf)
-    await btn_pdf.wait_for(state="visible", timeout=12000)
+    # 2. Localiza o botão IMPRIMIR PDF no DOM (mesmo se estiver marcado como hidden)
+    btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
+    await btn_pdf.wait_for(state="attached", timeout=15000)
 
-    print("  📄 Clicando no botão IMPRIMIR PDF e capturando resposta...")
+    print("  📄 Acionando IMPRIMIR PDF e capturando relatório...")
     conteudo_pdf_bytes = None
 
-    # Tenta captura via download tradicional ou interceptação de popup/rede
     try:
-      async with page.expect_download(timeout=12000) as download_info:
-        await btn_pdf.click()
+      async with page.expect_download(timeout=15000) as download_info:
+        await page.evaluate("""() => {
+                    if (typeof gx !== 'undefined' && gx.evt) {
+                        try { gx.evt.setGridEvt(72, null); } catch(e){}
+                        gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
+                    } else {
+                        const btn = document.querySelector("input[name*='BTNIMPRIMIR']");
+                        if (btn) btn.click();
+                    }
+                }""")
       download = await download_info.value
       caminho_temp = await download.path()
       if caminho_temp and os.path.exists(caminho_temp):
         with open(caminho_temp, "rb") as f:
           conteudo_pdf_bytes = f.read()
         os.remove(caminho_temp)
-    except Exception:
-      # Se não veio como download tradicional, dispara via JavaScript direto
-      print("  🔄 Tentando disparo de relatório via evento GeneXus...")
-      try:
-        async with page.expect_download(timeout=10000) as dl_info2:
-          await page.evaluate(
-              "gx.evt.execEvt(\"W0056E'IMPRIMIRPDF'.\", this);"
-          )
-        dl2 = await dl_info2.value
-        caminho_temp2 = await dl2.path()
-        if caminho_temp2 and os.path.exists(caminho_temp2):
-          with open(caminho_temp2, "rb") as f:
-            conteudo_pdf_bytes = f.read()
-          os.remove(caminho_temp2)
-      except Exception as e_dl:
-        print(f"  ⚠️ Aviso de captura: {e_dl}")
+    except Exception as e_dl:
+      print(f"  ⚠️ Tentando captura alternativa por popup/janela: {e_dl}")
+      for p in context.pages:
+        if p != page and (
+            "pdf" in p.url.lower() or "report" in p.url.lower() or ".aspx" in p.url
+        ):
+          resp_pdf = await p.request.get(p.url)
+          conteudo_pdf_bytes = await resp_pdf.body()
+          await p.close()
+          break
 
     await page.close()
 
@@ -334,12 +344,11 @@ async def processar_escola(context, cod, session_http):
         and len(conteudo_pdf_bytes) > 500
         and conteudo_pdf_bytes.startswith(b"%PDF")
     ):
-      print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
+      print(f"  ✅ PDF capturado com sucesso ({len(conteudo_pdf_bytes)} bytes)!")
       atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
       print(f"  🔍 Atos técnicos localizados: {len(atos)}")
 
       if atos:
-        # MONTAGEM DA MATRIZ COMPATÍVEL COM O SEU APPS SCRIPT OFICIAL
         cabecalho = [
             "Código da Instituição",
             "Nome da Instituição",
@@ -381,14 +390,19 @@ async def processar_escola(context, cod, session_http):
               f"  ⭐ Status do Envio: HTTP {resp.status} - Resposta:"
               f" {texto_resp}"
           )
+      else:
+        print("  ℹ️ Nenhum ato atendeu aos filtros das palavras-chave.")
     else:
-      print("  ❌ Não foi possível obter os bytes do PDF do SIGEDUCA.")
+      print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
 
   except Exception as e_geral:
     print(f"  ❌ Falha no processamento: {e_geral}")
     await page.close()
 
 
+# ==============================================================================
+# 4. EXECUÇÃO PRINCIPAL
+# ==============================================================================
 async def main():
   async with async_playwright() as p:
     browser = await p.chromium.launch(
