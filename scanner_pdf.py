@@ -108,64 +108,102 @@ def extrair_atos_do_pdf(caminho_arquivo, cod):
 
   linhas = [l.strip() for l in texto_completo.splitlines() if l.strip()]
 
+  # --------------------------------------------------------------------------
+  # 1. NOME DA INSTITUIÇÃO (CORREÇÃO DA COLUNA B)
+  # --------------------------------------------------------------------------
   nome_escola = f"Instituição Cód. {cod}"
   municipio_escola = "CUIABÁ"
 
-  for idx, l in enumerate(linhas[:45]):
+  # Procura especificamente a mantida cadastrada
+  for idx, l in enumerate(linhas[:50]):
     l_u = l.upper()
-    if any(
-        k in l_u
-        for k in ["UNIDADE ESCOLAR", "IDENTIFICAÇÃO DA MANTIDA", "INSTITUIÇÃO"]
+    if (
+        "IDENTIFICAÇÃO DA MANTIDA:" in l_u
+        or "UNIDADE ESCOLAR:" in l_u
+        or "MANTIDA:" in l_u
     ):
-      partes = l.split(":", 1)
+      partes = re.split(
+          r"IDENTIFICAÇÃO DA MANTIDA:|UNIDADE ESCOLAR:|MANTIDA:",
+          l,
+          flags=re.IGNORECASE,
+      )
       cand = (
-          partes[1].strip()
-          if len(partes) > 1
+          partes[-1].strip()
+          if len(partes) > 1 and partes[-1].strip()
           else (linhas[idx + 1] if idx + 1 < len(linhas) else "")
       )
       cand = re.sub(r"^\d+\s*[-–]?\s*", "", cand).strip()
       cand = re.split(r"MUNIC[ÍI]PIO", cand, flags=re.IGNORECASE)[0].strip()
+
+      # Rejeita cabeçalhos de processos
       if (
           cand
           and not cand.isdigit()
           and len(cand) > 3
-          and not cand.startswith("AUTORIZAÇÃO")
+          and not cand.upper().startswith("ATO DE")
+          and not cand.upper().startswith("AUTORIZAÇÃO")
       ):
         nome_escola = cand
+        break
 
-    if "MUNICÍPIO" in l_u or "MUNICIPIO" in l_u:
+  for idx, l in enumerate(linhas[:50]):
+    l_u = l.upper()
+    if "MUNICÍPIO:" in l_u or "MUNICIPIO:" in l_u:
       partes_m = l.split(":", 1)
       cand_m = partes_m[1].strip() if len(partes_m) > 1 else ""
       if cand_m:
         cand_m = re.split(r"[-–/]", cand_m)[0].strip().upper()
-        if cand_m and len(cand_m) > 2:
+        if (
+            cand_m
+            and len(cand_m) > 2
+            and not any(x in cand_m for x in ["ATO", "CURSO", "RESOLU"])
+        ):
           municipio_escola = cand_m
+          break
 
+  # --------------------------------------------------------------------------
+  # 2. EXTRAÇÃO DOS CURSOS E ATOS (CORREÇÕES DAS COLUNAS E, H E K)
+  # --------------------------------------------------------------------------
   atos_brutos = []
 
   for i, linha in enumerate(linhas):
     if PADRAO_CURSO_TECNICO.search(linha):
       curso_nome = linha.strip()
-      contexto = " ".join(linhas[max(0, i - 2) : min(len(linhas), i + 12)])
+      bloco_linhas = linhas[max(0, i - 4) : min(len(linhas), i + 14)]
+      contexto = " \n ".join(bloco_linhas)
 
-      ato_reg = "AUTORIZAÇÃO"
-      for a in [
-          "RENOVAÇÃO DE RECONHECIMENTO",
-          "RECONHECIMENTO",
-          "RENOVAÇÃO DE AUTORIZAÇÃO",
-          "AUTORIZAÇÃO",
-          "CREDENCIAMENTO",
-      ]:
-        if a in contexto.upper():
-          ato_reg = a
+      # COLUNA E: Captura o texto completo do Ato Regulatório
+      ato_reg = ""
+      for b_linha in bloco_linhas:
+        if "ATO REGULATÓRIO:" in b_linha.upper():
+          partes_ato = re.split(
+              r"ATO REGULAT[OÓ]RIO\s*:", b_linha, flags=re.IGNORECASE
+          )
+          if len(partes_ato) > 1 and partes_ato[1].strip():
+            ato_reg = partes_ato[1].strip()
           break
+      if not ato_reg:
+        m_ato = re.search(
+            r"ATO REGULAT[OÓ]RIO\s*:\s*([^\n\r]+)", contexto, re.IGNORECASE
+        )
+        ato_reg = (
+            m_ato.group(1).strip()
+            if m_ato
+            else "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E"
+            " SUBSEQUENTE"
+        )
 
+      # Situação
       situacao = "REGULAR"
-      if "NÃO AUTORIZADO" in contexto.upper():
+      if (
+          "NÃO AUTORIZADO" in contexto.upper()
+          or "NAO AUTORIZADO" in contexto.upper()
+      ):
         continue
       elif "VENCIDO" in contexto.upper():
         situacao = "VENCIDO"
 
+      # Município
       mun_curso = municipio_escola
       match_mun = re.search(
           r"MUNIC[ÍI]PIO(?:\s+DO\s+CURSO)?\s*:\s*([^:\n\r]+)",
@@ -185,20 +223,29 @@ def extrair_atos_do_pdf(caminho_arquivo, cod):
         if m_c and len(m_c) > 2:
           mun_curso = m_c
 
+      # COLUNA G: Modelo de Documento
       modelo_doc = (
           "Portaria" if "PORTARIA" in contexto.upper() else "Resolução CEE/MT"
       )
-      match_doc = re.search(
-          r"(?:PORTARIA|RESOLUÇÃO|PARECER)\s*(?:CEE/MT)?\s*(?:Nº|N°|NUMERO)?\s*([0-9\/\-\.]+)",
+
+      # COLUNA H: Número real do Documento (ex: 114/2012, 145/2018)
+      num_doc = ""
+      m_num_label = re.search(
+          r"(?:N[º°\.]?\s*DOCUMENTO|NUMERO\s*DOCUMENTO)\s*:\s*([0-9\/\-\.]+)",
           contexto,
           re.IGNORECASE,
       )
-      num_doc = (
-          f"{modelo_doc} nº {match_doc.group(1).strip()}"
-          if match_doc
-          else modelo_doc
-      )
+      if m_num_label:
+        num_doc = m_num_label.group(1).strip()
+      else:
+        # Busca padrão numérico específico com ano: ex 114/2012
+        m_num_regex = re.search(r"\b\d{1,4}\s*[\/-]\s*\d{4}\b", contexto)
+        if m_num_regex:
+          num_doc = m_num_regex.group(0).replace(" ", "").strip()
+        else:
+          num_doc = "S/N"
 
+      # Validade
       datas_val = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", contexto)
       dt_fim_ref = datetime(1900, 1, 1)
 
@@ -221,17 +268,28 @@ def extrair_atos_do_pdf(caminho_arquivo, cod):
       else:
         validade = "Não especificada"
 
-      data_pub = (
-          datas_val[2]
-          if len(datas_val) >= 3
-          else (datas_val[0] if datas_val else "")
+      # Data de Publicação
+      data_pub = ""
+      m_pub = re.search(
+          r"DATA\s+(?:DE\s+)?PUBLICA[CÇ][AÃ]O\s*:\s*(\d{2}/\d{2}/\d{4})",
+          contexto,
+          re.IGNORECASE,
       )
-      match_pag = re.search(
-          r"(?:P[ÁA]G\.?|P[ÁA]GINA)\s*(\d+)", contexto, re.IGNORECASE
-      )
-      pag_pub = match_pag.group(1).strip() if match_pag else ""
+      if m_pub:
+        data_pub = m_pub.group(1).strip()
+      elif len(datas_val) >= 3:
+        data_pub = datas_val[2]
 
-      # MAPEAMENTO EXATO QUE O SEU doPost(e) RECEBE:
+      # COLUNA K: Página da Publicação
+      pag_pub = ""
+      m_pag = re.search(
+          r"(?:P[ÁA]G\.?|P[ÁA]GINA|PAG)\s*[:\.]?\s*(\d+)",
+          contexto,
+          re.IGNORECASE,
+      )
+      if m_pag:
+        pag_pub = m_pag.group(1).strip()
+
       atos_brutos.append({
           "Codigo_Instituicao": cod,
           "Nome_Instituicao": nome_escola,
@@ -247,7 +305,7 @@ def extrair_atos_do_pdf(caminho_arquivo, cod):
           "_data_referencia": dt_fim_ref,
       })
 
-  # Consolidação: Maior vigência por (Município + Curso)
+  # Consolidação por vigência mais recente
   atos_consolidados = {}
   for item in atos_brutos:
     chave = f"{normalizar_texto(item['Municipio_Curso'])}_{normalizar_texto(item['Curso'])}"
