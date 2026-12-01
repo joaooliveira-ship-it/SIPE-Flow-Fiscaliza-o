@@ -27,6 +27,7 @@ URL_PLANILHA = (
     or ""
 )
 
+# 🎯 Instituição de teste blindada
 ID_INSTITUICAO_TESTE = 96
 codigos = [ID_INSTITUICAO_TESTE]
 
@@ -112,12 +113,15 @@ def identificar_modalidade(ato_bruto):
 
 
 # ==============================================================================
-# 2. PARSER COM CONSOLIDAÇÃO DO ATO MAIS RECENTE
+# 2. PARSER DAS 29 PÁGINAS COM CONSOLIDAÇÃO DO MAIS RECENTE POR (MUNICÍPIO + CURSO)
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
     reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
-    paginas = [p.extract_text() or "" for p in reader.pages]
+    paginas = [
+        p.extract_text(extraction_mode="layout") or p.extract_text() or ""
+        for p in reader.pages
+    ]
     texto_completo = "\n".join(paginas)
   except Exception as e:
     print(f"  ❌ Erro ao ler PDF: {e}")
@@ -146,6 +150,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if partes_m and partes_m[0].strip():
       municipio_sede = partes_m[0].strip().upper()
 
+  # Fatiamento onde cada ato regulatório começa
   blocos = re.split(
       r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE
   )
@@ -216,7 +221,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     data_pub = m_pub.group(1).strip() if m_pub else ""
 
-    # Validade
+    # Validade e data de referência
     m_val = re.search(
         r"Validade\s*:\s*(\d{2}/\d{2}/\d{4})\s*(?:[àaA-Z\s]+)?\s*(\d{2}/\d{2}/\d{4})?",
         bloco,
@@ -259,13 +264,16 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     for linha in bloco.splitlines():
       l_norm = normalizar(linha)
       if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
-        cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip("*").strip()
-        partes_c = re.split(r"[-–>]", cand_c)
-        curso_final = partes_c[-1].strip().strip("*").strip()
-        if "TECNICO" in normalizar(curso_final) or "ESPECIALIZA" in normalizar(
-            curso_final
+        cand_c = re.sub(r"^[>\s]+", "", linha.strip())
+        if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(
+            cand_c
         ):
-          cursos.append(curso_final)
+          partes_c = re.split(r">", cand_c)
+          curso_final = partes_c[-1].strip()
+          if "TECNICO" in normalizar(
+              curso_final
+          ) or "ESPECIALIZACAO" in normalizar(curso_final):
+            cursos.append(curso_final)
 
     cursos = list(dict.fromkeys(cursos))
     for c_final in cursos:
@@ -284,7 +292,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
           "_dt_fim": dt_fim_ref,
       })
 
-  # 3. Consolidação: Data de Publicação mais recente por Município + Curso
+  # 3. Consolidação: ato com a DATA DE PUBLICAÇÃO mais recente
+  #    para cada combinação de MUNICÍPIO + CURSO.
   consolidados = {}
   for item in linhas_extraidas:
     chave = (normalizar(item["Municipio_Curso"]), normalizar(item["Curso"]))
@@ -359,12 +368,8 @@ with sync_playwright() as p:
         print(f"  🔍 Atos consolidados e validados: {len(atos)}")
 
         if atos:
-          print(
-              f"  📡 Enviando {len(atos)} ato(s) para o Google Sheets"
-              " (Docs)..."
-          )
-          payload = {"dados": atos}
-          resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
+          print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
+          resp = requests.post(URL_PLANILHA, json={"dados": atos}, timeout=30)
           print(
               f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta:"
               f" {resp.text}"
