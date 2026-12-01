@@ -17,7 +17,7 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# 🎯 Instituição de teste blindada contra o filtro de texto
+# 🎯 Instituição de teste blindada
 ID_INSTITUICAO_TESTE = 96
 codigos = [ID_INSTITUICAO_TESTE]
 
@@ -102,15 +102,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes.strip()) > 3:
-            nome_instituicao = partes.strip()
+        if partes and len(partes[0].strip()) > 3:
+            nome_instituicao = partes[0].strip()
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m.strip():
-            municipio_sede = partes_m.strip().upper()
+        if partes_m and partes_m[0].strip():
+            municipio_sede = partes_m[0].strip().upper()
 
     # Fatiamento onde cada ato regulatório começa
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
@@ -122,7 +122,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato.strip() if partes_ato else ""
+        ato_bruto = partes_ato[0].strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -142,16 +142,16 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod.strip():
-                modelo_doc = partes_mod.strip()
+            if partes_mod and partes_mod[0].strip():
+                modelo_doc = partes_mod[0].strip()
 
         # Município do Curso
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc.strip()) > 2:
-                municipio_curso = partes_mc.strip().upper()
+            if partes_mc and len(partes_mc[0].strip()) > 2:
+                municipio_curso = partes_mc[0].strip().upper()
 
         # Nº Documento
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
