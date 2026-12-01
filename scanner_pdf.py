@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import subprocess
 import time
 import unicodedata
 from datetime import datetime
@@ -18,11 +19,10 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # ==============================================================================
-# CARREGAMENTO DOS CÓDIGOS DAS INSTITUIÇÕES (CÓDIGOS SIPE ESCOLAS.pdf)
+# LEITURA INSTANTÂNEA DOS CÓDIGOS (SEM TRAVAR EM OBJECT STREAMS)
 # ==============================================================================
 def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
     caminho = None
-    # Trata variações de nome de arquivo (com ou sem acento)
     for arq in [nome_arquivo, "CODIGOS SIPE ESCOLAS.pdf", "codigos_sipe_escolas.pdf"]:
         if os.path.exists(arq):
             caminho = arq
@@ -35,34 +35,43 @@ def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
                 break
                 
     if not caminho:
-        print(f"⚠️ Arquivo '{nome_arquivo}' não encontrado no repositório. Usando código 96.")
+        print(f"⚠️ Arquivo '{nome_arquivo}' não encontrado no repositório. Usando código 96.", flush=True)
         return [1]
 
-    print(f"📄 Lendo arquivo de instituições: '{caminho}'...")
+    print(f"📄 Extraindo códigos de '{caminho}'...", flush=True)
     codigos_lista = []
+
+    # 1. Tenta extrair com pdftotext nativo (Ultra-rápido em C++, lê em 0.5s sem travar)
+    try:
+        res = subprocess.run(["pdftotext", caminho, "-"], capture_output=True, text=True, timeout=15)
+        if res.returncode == 0 and res.stdout:
+            for linha in res.stdout.splitlines():
+                for n in re.findall(r"\b\d+\b", linha):
+                    cod = int(n)
+                    if cod not in codigos_lista:
+                        codigos_lista.append(cod)
+            if codigos_lista:
+                print(f"  ✓ {len(codigos_lista)} códigos de instituições carregados instantaneamente!", flush=True)
+                return codigos_lista
+    except Exception:
+        pass
+
+    # 2. Fallback com pypdf caso pdftotext não esteja disponível no ambiente
     try:
         reader = PdfReader(caminho, strict=False)
         for pagina in reader.pages:
             txt = pagina.extract_text() or ""
-            for linha in txt.splitlines():
-                linha_limpa = linha.strip()
-                if linha_limpa.isdigit():
-                    cod = int(linha_limpa)
-                    if cod not in codigos_lista:
-                        codigos_lista.append(cod)
-                else:
-                    for n in re.findall(r"\b\d+\b", linha_limpa):
-                        cod = int(n)
-                        if cod not in codigos_lista:
-                            codigos_lista.append(cod)
+            for n in re.findall(r"\b\d+\b", txt):
+                cod = int(n)
+                if cod not in codigos_lista:
+                    codigos_lista.append(cod)
     except Exception as e:
-        print(f"❌ Erro ao ler PDF de códigos: {e}")
-        return [1]
+        print(f"❌ Erro ao ler PDF de códigos: {e}", flush=True)
 
     return codigos_lista if codigos_lista else [1]
 
 codigos = carregar_codigos_sipe()
-print(f"📖 {len(codigos)} instituições na fila de extração.\n")
+print(f"📖 {len(codigos)} instituições na fila de extração.\n", flush=True)
 
 
 # ==============================================================================
@@ -133,7 +142,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
         texto_completo = "\n".join(paginas)
     except Exception as e:
-        print(f"  ❌ Erro ao ler PDF: {e}")
+        print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
         return []
 
     nome_instituicao = f"Instituição Cód. {cod}"
@@ -298,7 +307,7 @@ with sync_playwright() as p:
 
     for i, cod in enumerate(codigos, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...")
+        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...", flush=True)
 
         try:
             page.goto(url, timeout=35000)
@@ -306,7 +315,7 @@ with sync_playwright() as p:
             time.sleep(2)
 
             botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...")
+            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...", flush=True)
             botao.click()
             time.sleep(1.5)
             botao.click()
@@ -314,7 +323,7 @@ with sync_playwright() as p:
 
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
             btn_pdf.wait_for(state="attached", timeout=15000)
-            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
+            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...", flush=True)
 
             with page.expect_download(timeout=25000) as download_info:
                 btn_pdf.click()
@@ -329,23 +338,23 @@ with sync_playwright() as p:
                 os.remove(caminho_pdf)
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
-                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
+                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!", flush=True)
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-                print(f"  🔍 Atos consolidados e validados: {len(atos)}")
+                print(f"  🔍 Atos consolidados e validados: {len(atos)}", flush=True)
 
                 if atos:
-                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
+                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...", flush=True)
                     payload = {"dados": atos}
                     resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
-                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}")
+                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}", flush=True)
                 else:
-                    print("  ❌ Nenhum ato técnico atendeu aos filtros.")
+                    print("  ❌ Nenhum ato técnico atendeu aos filtros.", flush=True)
             else:
-                print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
+                print("  ❌ Falha: Os bytes do PDF não foram recebidos.", flush=True)
 
         except Exception as e_geral:
-            print(f"  ❌ Falha no processamento: {e_geral}")
+            print(f"  ❌ Falha no processamento: {e_geral}", flush=True)
 
     browser.close()
 
-print("\n🎉 Varredura finalizada com sucesso!")
+print("\n🎉 Varredura finalizada com sucesso!", flush=True)
