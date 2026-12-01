@@ -300,60 +300,48 @@ async def processar_escola(context, cod, session_http):
   page = await context.new_page()
 
   try:
-    await page.goto(url, wait_until="networkidle", timeout=45000)
+    await page.goto(url, timeout=35000)
+    await page.wait_for_load_state("domcontentloaded")
 
-    print("  👉 Acionando aba de Atos da instituição...")
-    # 1. Dispara o evento oficial GeneXus da aba de atos e clica no elemento
-    await page.evaluate("""() => {
-            if (typeof gx !== 'undefined' && gx.evt) {
-                try { gx.evt.execEvt("E'BTATOSDAINSTITUICAO'.", this); } catch(e){}
-            }
-            const btn = document.querySelector("input[name='BTATOSDAINSTITUICAO']");
-            if (btn) btn.click();
-        }""")
-
-    # Aguarda a resposta AJAX do GeneXus renderizar o WebComponent de Atos
-    await page.wait_for_timeout(3000)
-
-    print("  📄 Localizando e acionando geração do relatório PDF...")
-    conteudo_pdf_bytes = None
-
-    # Prepara captura tanto por download quanto por nova aba
-    nova_pagina_promise = context.wait_for_event("page", timeout=20000)
-    download_promise = page.wait_for_event("download", timeout=20000)
-
-    # Dispara a impressão via GeneXus diretamente
-    await page.evaluate("""() => {
-            if (typeof gx !== 'undefined' && gx.evt) {
-                try { gx.evt.setGridEvt(72, null); } catch(e){}
-                gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
-            }
-            const btnImprimir = document.querySelector("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']");
-            if (btnImprimir) btnImprimir.click();
-        }""")
-
-    # Checa se veio como download tradicional ou nova aba
+    # 1. Clica no botão oficial da aba de Atos
+    btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
+    await btn_atos.wait_for(state="attached", timeout=12000)
+    print("  👉 Abrindo aba de Atos da instituição...")
+    await btn_atos.click()
+    await page.wait_for_timeout(1500)
+    # Segundo clique de garantia caso o primeiro apenas foque a aba
     try:
-      download = await download_promise
-      caminho = await download.path()
-      if caminho and os.path.exists(caminho):
-        with open(caminho, "rb") as f:
-          conteudo_pdf_bytes = f.read()
-        os.remove(caminho)
+      await btn_atos.click(timeout=2000)
     except Exception:
       pass
 
-    if not conteudo_pdf_bytes:
-      try:
-        nova_pagina = await nova_pagina_promise
-        await nova_pagina.wait_for_load_state("networkidle")
-        url_pdf = nova_pagina.url
-        print(f"  🔗 Relatório gerado em nova aba: {url_pdf}")
-        resp = await nova_pagina.request.get(url_pdf)
-        conteudo_pdf_bytes = await resp.body()
-        await nova_pagina.close()
-      except Exception:
-        pass
+    # 2. Localiza o botão IMPRIMIR PDF no DOM
+    btn_pdf = page.locator(
+        "input[name='W0056BTNIMPRIMIR'], input[value='IMPRIMIR PDF']"
+    )
+    await btn_pdf.wait_for(state="attached", timeout=15000)
+    print("  📄 Acionando IMPRIMIR PDF e capturando relatório...")
+
+    conteudo_pdf_bytes = None
+
+    # 3. Dispara o evento exato que funcionou
+    async with page.expect_download(timeout=20000) as download_info:
+      await page.evaluate("""() => {
+                if (typeof gx !== 'undefined' && gx.evt) {
+                    try { gx.evt.setGridEvt(72, null); } catch(e){}
+                    gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
+                } else {
+                    const btn = document.querySelector("input[name='W0056BTNIMPRIMIR']") || document.querySelector("input[value='IMPRIMIR PDF']");
+                    if (btn) btn.click();
+                }
+            }""")
+
+    download = await download_info.value
+    caminho_temp = await download.path()
+    if caminho_temp and os.path.exists(caminho_temp):
+      with open(caminho_temp, "rb") as f:
+        conteudo_pdf_bytes = f.read()
+      os.remove(caminho_temp)
 
     await page.close()
 
