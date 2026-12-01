@@ -19,51 +19,25 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # ==============================================================================
-# LEITURA DA LISTA DE CÓDIGOS DO PDF (CÓDIGOS SIPE ESCOLAS.pdf)
+# LEITURA DOS CÓDIGOS DO ARQUIVO CÓDIGOS SIPE ESCOLAS.pdf
 # ==============================================================================
-def carregar_codigos_sipe():
-    caminho = None
-    for arq in ["CÓDIGOS SIPE ESCOLAS.pdf", "CODIGOS SIPE ESCOLAS.pdf", "codigos_sipe_escolas.pdf"]:
-        if os.path.exists(arq):
-            caminho = arq
+nome_arquivo_pdf = "CÓDIGOS SIPE ESCOLAS.pdf"
+if not os.path.exists(nome_arquivo_pdf):
+    for f in os.listdir("."):
+        if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".pdf"):
+            nome_arquivo_pdf = f
             break
-            
-    if not caminho:
-        for f in os.listdir("."):
-            if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".pdf"):
-                caminho = f
-                break
 
-    if not caminho:
-        return [96]
+try:
+    res = subprocess.run(["pdftotext", nome_arquivo_pdf, "-"], capture_output=True, text=True, timeout=15)
+    codigos = [int(n) for n in re.findall(r"\b\d+\b", res.stdout)]
+    codigos = list(dict.fromkeys(codigos))
+except Exception:
+    codigos = []
 
-    codigos_lista = []
-    try:
-        res = subprocess.run(["pdftotext", caminho, "-"], capture_output=True, text=True, timeout=15)
-        if res.returncode == 0 and res.stdout:
-            for n in re.findall(r"\b\d+\b", res.stdout):
-                cod = int(n)
-                if cod not in codigos_lista:
-                    codigos_lista.append(cod)
-            if codigos_lista:
-                return codigos_lista
-    except Exception:
-        pass
+if not codigos:
+    codigos = [96]
 
-    try:
-        reader = PdfReader(caminho, strict=False)
-        for pagina in reader.pages:
-            txt = pagina.extract_text() or ""
-            for n in re.findall(r"\b\d+\b", txt):
-                cod = int(n)
-                if cod not in codigos_lista:
-                    codigos_lista.append(cod)
-    except Exception:
-        pass
-
-    return codigos_lista if codigos_lista else [96]
-
-codigos = carregar_codigos_sipe()
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
@@ -350,4 +324,4 @@ with sync_playwright() as p:
 
     browser.close()
 
-print("\n🎉 Varredura finalizada com sucesso!")
+print("\n🎉 Teste finalizado com sucesso!")
