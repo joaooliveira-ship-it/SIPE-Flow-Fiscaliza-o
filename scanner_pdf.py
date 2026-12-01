@@ -17,11 +17,18 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# 🎯 Instituição de teste blindada
+# 🎯 Instituição de teste blindada (adicione aqui a lista com os códigos que deseja varrer)
 ID_INSTITUICAO_TESTE = 96
 codigos = [ID_INSTITUICAO_TESTE]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
+
+# ==============================================================================
+# MEMÓRIA GLOBAL DE ATOS (TRAVA CONTRA CONTAMINAÇÃO CADASTRAL DO SIGEDUCA)
+# ==============================================================================
+# Registra atos já atribuídos a escolas legítimas no formato:
+# (num_doc_normalizado, data_pub, curso_normalizado) -> cod_instituicao_dona
+ATOS_REGISTRADOS_GLOBAL = {}
 
 
 # ==============================================================================
@@ -87,6 +94,8 @@ def identificar_modalidade(ato_bruto):
 # 2. PARSER DAS 29 PÁGINAS COM CONSOLIDAÇÃO DO MAIS RECENTE POR (MUNICÍPIO + CURSO)
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
+    global ATOS_REGISTRADOS_GLOBAL
+
     try:
         reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
         paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
@@ -102,15 +111,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes[0].strip()) > 3:
-            nome_instituicao = partes[0].strip()
+        if partes and len(partes.strip()) > 3:
+            nome_instituicao = partes.strip()
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m[0].strip():
-            municipio_sede = partes_m[0].strip().upper()
+        if partes_m and partes_m.strip():
+            municipio_sede = partes_m.strip().upper()
 
     # Fatiamento onde cada ato regulatório começa
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
@@ -122,7 +131,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato[0].strip() if partes_ato else ""
+        ato_bruto = partes_ato.strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -132,24 +141,24 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit[0].strip():
-                situacao = partes_sit[0].strip().strip("*").strip()
+            if partes_sit and partes_sit.strip():
+                situacao = partes_sit.strip().strip("*").strip()
 
         # Modelo de Documento
         m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod[0].strip():
-                modelo_doc = partes_mod[0].strip()
+            if partes_mod and partes_mod.strip():
+                modelo_doc = partes_mod.strip()
 
         # Município do Curso
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc[0].strip()) > 2:
-                municipio_curso = partes_mc[0].strip().upper()
+            if partes_mc and len(partes_mc.strip()) > 2:
+                municipio_curso = partes_mc.strip().upper()
 
         # Nº Documento
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
@@ -194,13 +203,10 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         for linha in bloco.splitlines():
             l_norm = normalizar(linha)
             if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
-                # Remove os marcadores iniciais
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
-                # Remove o prefixo "Ato Regulatório:" caso venha na mesma linha
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
-                # Corta estritamente antes de "Situação:" para não levar a situação para a coluna do curso
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas[0].strip().strip("*").strip()
+                cand_c = partes_limpas.strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -210,6 +216,20 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         cursos = list(dict.fromkeys(cursos))
         for c_final in cursos:
+            # ==================================================================
+            # TRAVA DE SEGURANÇA: BARREIRA CONTRA CONTAMINAÇÃO CADASTRAL
+            # ==================================================================
+            if num_doc != "S/N" and data_pub:
+                chave_ato_global = (normalizar(num_doc), data_pub, normalizar(c_final))
+                instituicao_dona = ATOS_REGISTRADOS_GLOBAL.get(chave_ato_global)
+
+                if instituicao_dona is not None and instituicao_dona != cod:
+                    print(f"  ⚠️ [TRAVA DE SEGURANÇA] Ato descartado por erro cadastral do SIGEDUCA:")
+                    print(f"     Doc nº {num_doc} ({data_pub}) para o curso '{c_final}' pertence originalmente à instituição {instituicao_dona}.")
+                    continue
+                else:
+                    ATOS_REGISTRADOS_GLOBAL[chave_ato_global] = cod
+
             linhas_extraidas.append({
                 "Codigo_Instituicao": cod,
                 "Nome_Instituicao": nome_instituicao,
@@ -237,7 +257,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave][0]:
+        elif data_item > consolidados[chave]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -308,4 +328,4 @@ with sync_playwright() as p:
 
     browser.close()
 
-print("\n🎉 Teste da instituição 96 finalizado!")
+print("\n🎉 Teste finalizado com sucesso e base blindada!")
