@@ -21,7 +21,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install playwright
-          python -m playwright install --with-deps chromium
+          python -m playwright install chromium
 
       - name: Executar o Scanner de PDFs
         env:
@@ -37,3 +37,4 @@ jobs:
           path: |
             documentos_pdf_oficiais/
             Atos_Extraidos_Direto_Do_PDF.xlsx
+O que mudou:
