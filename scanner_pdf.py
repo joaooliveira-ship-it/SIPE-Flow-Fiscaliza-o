@@ -290,39 +290,9 @@ with sync_playwright() as p:
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
                 print(f"  🔍 Atos consolidados e validados: {len(atos)}")
 
-                if atos:
-                    cabecalho = [
-                        "Código da Instituição",
-                        "Nome da Instituição",
-                        "Município do Curso",
-                        "Curso",
-                        "Ato Regulatório",
-                        "Situação",
-                        "Modelo de Documento",
-                        "Nº Documento",
-                        "Validade",
-                        "Data de Publicação",
-                        "Página da Publicação"
-                    ]
-
-                    linhas_tabela = [cabecalho]
-                    for a in atos:
-                        linhas_tabela.append([
-                            a["Codigo_Instituicao"],
-                            a["Nome_Instituicao"],
-                            a["Municipio_Curso"],
-                            a["Curso"],
-                            a["Ato_Regulatorio"],
-                            a["Situacao"],
-                            a["Modelo_Documento"],
-                            a["Numero_Documento"],
-                            a["Validade"],
-                            a["Data_Publicacao"],
-                            a["Pagina_Publicacao"]
-                        ])
-
-                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
-                    resp = requests.post(URL_PLANILHA, json=linhas_tabela, timeout=30)
+if atos:
+                    print(f"  📡 Enviando {len(atos)} ato(s) para a Planilha Docs...")
+                    resp = requests.post(URL_PLANILHA, json={"dados": atos}, timeout=30)
                     print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}")
                 else:
                     print("  ❌ Nenhum ato técnico atendeu aos filtros.")
