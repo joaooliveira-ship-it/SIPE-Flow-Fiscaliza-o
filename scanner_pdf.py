@@ -48,6 +48,10 @@ PALAVRAS_CHAVES_ORIGINAIS = [
         'AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE'
         ' SEDE CONVALIDAÇÃO DE ESTUDOS'
     ),
+    (
+        'AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE'
+        ' EM EAD'
+    ),
 ]
 
 # Tabela normalizada para comparação sem falha de acento ou pontuação
