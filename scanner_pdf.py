@@ -12,17 +12,18 @@ from pypdf import PdfReader
 def normalizar(txt):
   if not txt:
     return ""
-  return "".join(
+  txt = "".join(
       c
       for c in unicodedata.normalize("NFD", str(txt))
       if unicodedata.category(c) != "Mn"
-  ).upper().strip()
+  )
+  return re.sub(r"[^A-Z0-9]", "", txt.upper())
 
 
 # ==============================================================================
-# 1. AS 14 PALAVRAS-CHAVE OBRIGATÓRIAS
+# AS 14 MODALIDADES OFICIAIS (TEXTO COMPLETO PARA A PLANILHA)
 # ==============================================================================
-PALAVRAS_CHAVES_ORIGINAIS = [
+MODALIDADES_OFICIAIS = [
     "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE",
     "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE",
     "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE",
@@ -54,10 +55,8 @@ PALAVRAS_CHAVES_ORIGINAIS = [
     ),
 ]
 
-PALAVRAS_NORM = {
-    normalizar(re.sub(r"[^A-Z0-9]", "", normalizar(p))): p
-    for p in PALAVRAS_CHAVES_ORIGINAIS
-}
+# Gera chaves normalizadas para casamento perfeito
+CHAVES_NORM = {normalizar(m): m for m in MODALIDADES_OFICIAIS}
 
 URL_PLANILHA = (
     os.environ.get("URL_GOOGLE_PLANILHA")
@@ -65,25 +64,58 @@ URL_PLANILHA = (
     or ""
 )
 
-# 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96
-codigos = [96]
-
-print(f"📖 {len(codigos)} instituições na fila de extração.\n")
+codigos =
 
 
-# ==============================================================================
-# 2. PARSER DO ALBERT.PDF (MAPEAMENTO DIRETO DAS 11 COLUNAS)
-# ==============================================================================
+def identificar_modalidade(ato_bruto):
+  ato_limpo = normalizar(ato_bruto)
+
+  # 1. Busca direta por equivalência
+  for k_norm, nome_oficial in CHAVES_NORM.items():
+    if k_norm in ato_limpo or ato_limpo in k_norm:
+      return nome_oficial
+
+  # 2. Tratamento para textos truncados pelo SIPE (ex: SUBSEQUE ao invés de SUBSEQUENTE)
+  if "CONCOMITANTE" in ato_limpo and "SUBSEQ" in ato_limpo:
+    if "EAD" in ato_limpo:
+      if "ARTICULADO" in ato_limpo:
+        return (
+            "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E"
+            " SUBSEQUENTE EM EAD"
+        )
+      return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE EM EAD"
+    if "ARTICULADO" in ato_limpo:
+      return "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
+    return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE"
+
+  if "SUBSEQ" in ato_limpo and "EDPROFISSIONAL" in ato_limpo:
+    return "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE"
+
+  if "CONCOMITANTE" in ato_limpo and "EDPROFISSIONAL" in ato_limpo:
+    return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE"
+
+  if "TURMASESPECIAIS" in ato_limpo or "TURMAESPECIAL" in ato_limpo:
+    return "AUTORIZAÇÃO PARA TURMAS ESPECIAIS"
+
+  if "FORADSEDE" in ato_limpo or "FORADESEDE" in ato_limpo:
+    return (
+        "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE"
+        " SEDE"
+    )
+
+  if "ESPECIALIZACAO" in ato_limpo and "EAD" in ato_limpo:
+    return "ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD"
+
+  return None
+
+
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
     reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
-    texto_completo = "\n".join([p.extract_text() or "" for p in reader.pages])
+    paginas_texto = [p.extract_text() or "" for p in reader.pages]
+    texto_completo = "\n".join(paginas_texto)
   except Exception as e:
-    print(f"  ❌ Erro ao ler PDF com PdfReader: {e}")
-    return []
-
-  if not texto_completo.strip():
-    print("  ⚠️ PDF vazio ou ilegível.")
+    print(f"  ❌ Erro ao ler PDF: {e}")
     return []
 
   nome_instituicao = f"Instituição Cód. {cod}"
@@ -93,24 +125,23 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
       r"Institui[çc][ãa]o\s*:\s*([^\n\r]+)", texto_completo, re.IGNORECASE
   )
   if m_inst:
-    cand_nome = m_inst.group(1).strip()
-    cand_nome = re.split(
-        r"Munic[íi]pio|Mantenedora|CNPJ", cand_nome, flags=re.IGNORECASE
-    )[0].strip()
-    if cand_nome and len(cand_nome) > 3:
-      nome_instituicao = cand_nome
+    cand = m_inst.group(1).strip()
+    cand = re.split(
+        r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE
+    ).strip()
+    if len(cand) > 3:
+      nome_instituicao = cand
 
-  m_mun_sede = re.search(
+  m_mun = re.search(
       r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1000], re.IGNORECASE
   )
-  if m_mun_sede:
-    cand_mun = m_mun_sede.group(1).strip()
-    cand_mun = re.split(
-        r"CNPJ|Tipo|Data", cand_mun, flags=re.IGNORECASE
-    )[0].strip()
-    if cand_mun:
-      municipio_sede = cand_mun.upper()
+  if m_mun:
+    cand_m = m_mun.group(1).strip()
+    cand_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE).strip()
+    if cand_m:
+      municipio_sede = cand_m.upper()
 
+  # Divide os blocos por Ato ou Ato Antigo
   blocos = re.split(r"\n(?=Ato\b|Ato Antigo\b)", texto_completo)
   linhas_extraidas = []
 
@@ -121,34 +152,27 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if not m_ato:
       continue
 
-    ato_reg_bruto = m_ato.group(1).strip()
-    ato_reg_bruto = re.split(
-        r"Situa[çc][ãa]o", ato_reg_bruto, flags=re.IGNORECASE
-    )[0].strip()
+    ato_bruto = m_ato.group(1).strip()
+    ato_bruto = re.split(r"Situa[çc][ãa]o", ato_bruto, flags=re.IGNORECASE)[
+        0
+    ].strip()
 
-    ato_limpo_comparacao = normalizar(re.sub(r"[^A-Z0-9]", "", ato_reg_bruto))
-    ato_oficial_encontrado = None
-
-    for chave_norm, texto_original in PALAVRAS_NORM.items():
-      if (
-          chave_norm in ato_limpo_comparacao
-          or ato_limpo_comparacao in chave_norm
-      ):
-        ato_oficial_encontrado = texto_original
-        break
-
-    if not ato_oficial_encontrado:
+    # Validação do ato
+    modalidade_oficial = identificar_modalidade(ato_bruto)
+    if not modalidade_oficial:
       continue
 
+    # Situação
     m_sit = re.search(r"Situa[çc][ãa]o\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
     situacao = "REGULAR"
     if m_sit:
-      sit_cand = m_sit.group(1).strip().upper()
-      if "VENCIDO" in sit_cand:
+      sit_txt = m_sit.group(1).strip().upper()
+      if "VENCIDO" in sit_txt:
         situacao = "VENCIDO"
-      elif "AUTORIZADO" in sit_cand or "REGULAR" in sit_cand:
+      elif "AUTORIZADO" in sit_txt or "REGULAR" in sit_txt:
         situacao = "REGULAR"
 
+    # Modelo de Documento
     m_mod = re.search(
         r"Modelo de Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE
     )
@@ -157,27 +181,30 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
       cand_mod = m_mod.group(1).strip()
       cand_mod = re.split(
           r"Munic[íi]pio|Data|Nº", cand_mod, flags=re.IGNORECASE
-      )[0].strip()
+      ).strip()
       if cand_mod:
         modelo_doc = cand_mod
 
-    m_mun_c = re.search(
+    # Município do Curso
+    m_mc = re.search(
         r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE
     )
     municipio_curso = municipio_sede
-    if m_mun_c:
-      cand_mc = m_mun_c.group(1).strip()
+    if m_mc:
+      cand_mc = m_mc.group(1).strip()
       cand_mc = re.split(
           r"Data|Nº|Validade", cand_mc, flags=re.IGNORECASE
-      )[0].strip()
-      if cand_mc and len(cand_mc) > 2:
+      ).strip()
+      if len(cand_mc) > 2:
         municipio_curso = cand_mc.upper()
 
+    # Nº Documento
     m_num = re.search(
         r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.]+)", bloco, re.IGNORECASE
     )
     num_doc = m_num.group(1).strip() if m_num else "S/N"
 
+    # Data de Publicação
     m_pub = re.search(
         r"Data de Publica[çc][ãa]o\s*:\s*(\d{2}/\d{2}/\d{4})",
         bloco,
@@ -185,6 +212,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     data_pub = m_pub.group(1).strip() if m_pub else ""
 
+    # Validade
     m_val = re.search(
         r"Validade\s*:\s*(\d{2}/\d{2}/\d{4})\s*(?:[àaA-Z\s]+)?\s*(\d{2}/\d{2}/\d{4})?",
         bloco,
@@ -209,6 +237,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         except Exception:
           pass
 
+    # Página
     m_pag = re.search(
         r"P[áa]gina da Publica[çc][ãa]o\s*:\s*([0-9\/\-\s]+)",
         bloco,
@@ -216,43 +245,34 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     pag_pub = m_pag.group(1).strip() if m_pag else ""
 
+    # Extração dos Cursos Técnicos
     cursos_encontrados = []
-    linhas_bloco = [l.strip() for l in bloco.splitlines() if l.strip()]
-
-    for linha_txt in linhas_bloco:
-      l_norm = normalizar(linha_txt)
+    for linha in bloco.splitlines():
+      l_limpa = linha.strip()
+      l_norm = normalizar(l_limpa)
       if (
-          "TECNICO EM" in l_norm
-          or "TÉCNICO EM" in l_norm
-          or "ESPECIALIZA" in l_norm
+          "TECNICOEM" in l_norm
+          or "TECNICO" in l_norm
+          or "ESPECIALIZACAO" in l_norm
       ):
-        curso_limpo = re.split(r">", linha_txt)[-1].strip()
-        cursos_encontrados.append(curso_limpo)
+        # Remove eventuais cabeçalhos de hierarquia (> ENSINO MÉDIO...)
+        partes = re.split(r">", l_limpa)
+        cand_curso = partes[-1].strip()
+        if (
+            "TECNICO" in normalizar(cand_curso)
+            or "ESPECIALIZACAO" in normalizar(cand_curso)
+        ):
+          cursos_encontrados.append(cand_curso)
 
     cursos_encontrados = list(dict.fromkeys(cursos_encontrados))
 
-    if not cursos_encontrados:
-      m_curso_rot = re.search(
-          r"Curso\s*:\s*([^\n\r]+)", bloco, flags=re.IGNORECASE
-      )
-      if m_curso_rot:
-        cand_c = m_curso_rot.group(1).strip()
-        if (
-            "TECNICO" in normalizar(cand_c)
-            or "PROFISSIONAL" in normalizar(cand_c)
-        ):
-          cursos_encontrados.append(re.split(r">", cand_c)[-1].strip())
-
-    if not cursos_encontrados:
-      continue
-
-    for curso_final in cursos_encontrados:
+    for c_final in cursos_encontrados:
       linhas_extraidas.append({
           "Codigo_Instituicao": cod,
           "Nome_Instituicao": nome_instituicao,
           "Municipio_Curso": municipio_curso,
-          "Curso": curso_final,
-          "Ato_Regulatorio": ato_oficial_encontrado,
+          "Curso": c_final,
+          "Ato_Regulatorio": modalidade_oficial,
           "Situacao": situacao,
           "Modelo_Documento": modelo_doc,
           "Numero_Documento": num_doc,
@@ -262,6 +282,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
           "_dt_fim": dt_fim_ref,
       })
 
+  # Consolidação: mantém o ato mais recente por (Município + Curso)
   consolidados = {}
   for item in linhas_extraidas:
     chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
@@ -278,9 +299,6 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   return saida
 
 
-# ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO COM A CORREÇÃO DE VISIBILIDADE / DOM
-# ==============================================================================
 async def processar_escola(context, cod, session_http):
   url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
   print(f"[1/1] Consultando cód. {cod}...")
@@ -291,7 +309,6 @@ async def processar_escola(context, cod, session_http):
     await page.goto(url, timeout=35000)
     await page.wait_for_load_state("domcontentloaded")
 
-    # 1. Aguarda o botão da aba de atos existir no DOM
     btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
     await btn_atos.wait_for(state="attached", timeout=12000)
 
@@ -302,7 +319,6 @@ async def processar_escola(context, cod, session_http):
         }""")
     await asyncio.sleep(1.5)
 
-    # 2. Localiza o botão IMPRIMIR PDF no DOM (mesmo se estiver marcado como hidden)
     btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
     await btn_pdf.wait_for(state="attached", timeout=15000)
 
@@ -327,7 +343,6 @@ async def processar_escola(context, cod, session_http):
           conteudo_pdf_bytes = f.read()
         os.remove(caminho_temp)
     except Exception as e_dl:
-      print(f"  ⚠️ Tentando captura alternativa por popup/janela: {e_dl}")
       for p in context.pages:
         if p != page and (
             "pdf" in p.url.lower() or "report" in p.url.lower() or ".aspx" in p.url
@@ -344,11 +359,12 @@ async def processar_escola(context, cod, session_http):
         and len(conteudo_pdf_bytes) > 500
         and conteudo_pdf_bytes.startswith(b"%PDF")
     ):
-      print(f"  ✅ PDF capturado com sucesso ({len(conteudo_pdf_bytes)} bytes)!")
+      print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
       atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-      print(f"  🔍 Atos técnicos localizados: {len(atos)}")
+      print(f"  🔍 Atos técnicos localizados e validados: {len(atos)}")
 
       if atos:
+        # Monta a matriz compatível com a aba Atos
         cabecalho = [
             "Código da Instituição",
             "Nome da Instituição",
@@ -391,7 +407,7 @@ async def processar_escola(context, cod, session_http):
               f" {texto_resp}"
           )
       else:
-        print("  ℹ️ Nenhum ato atendeu aos filtros das palavras-chave.")
+        print("  ❌ Nenhum ato validado.")
     else:
       print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
 
@@ -400,9 +416,6 @@ async def processar_escola(context, cod, session_http):
     await page.close()
 
 
-# ==============================================================================
-# 4. EXECUÇÃO PRINCIPAL
-# ==============================================================================
 async def main():
   async with async_playwright() as p:
     browser = await p.chromium.launch(
