@@ -1,12 +1,12 @@
-import asyncio
 from datetime import datetime
 import io
 import os
 import re
+import time
 import unicodedata
-import aiohttp
-from playwright.async_api import async_playwright
+from playwright.sync_api import sync_playwright
 from pypdf import PdfReader
+import requests
 
 
 def normalizar(txt):
@@ -27,14 +27,14 @@ URL_PLANILHA = (
     or ""
 )
 
-# 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96 (PELEGRINO CIPRIANI)
+# 🎯 Instituição de teste
 codigos = [96]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
 # ==============================================================================
-# 1. IDENTIFICADOR ROBUSTO DAS MODALIDADES TÉCNICAS DO SIPE
+# 1. IDENTIFICADOR DE MODALIDADES TÉCNICAS
 # ==============================================================================
 def identificar_modalidade(ato_bruto):
   norm = re.sub(r"[^A-Z0-9]", "", normalizar(ato_bruto))
@@ -112,7 +112,7 @@ def identificar_modalidade(ato_bruto):
 
 
 # ==============================================================================
-# 2. PARSER ROBUSTO DAS 11 COLUNAS DA ABA ATOS
+# 2. PARSER DAS 11 COLUNAS DA ABA ATOS
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
@@ -245,7 +245,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     pag_pub = m_pag.group(1).strip() if m_pag else ""
 
-    # Cursos
+    # Cursos Técnicos
     cursos = []
     for linha in bloco.splitlines():
       l_norm = normalizar(linha)
@@ -291,127 +291,105 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO EXATO
+# 3. NAVEGAÇÃO BASEADA NO ATOS_GITHUB.TXT
 # ==============================================================================
-async def processar_escola(context, cod, session_http):
-  url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-  print(f"[1/1] Consultando cód. {cod}...")
+with sync_playwright() as p:
+  browser = p.chromium.launch(
+      headless=True,
+      args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+  )
+  page = browser.new_page(accept_downloads=True)
 
-  page = await context.new_page()
+  for i, cod in enumerate(codigos, start=1):
+    url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
+    print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...")
 
-  try:
-    # 1. Abre a página da escola
-    await page.goto(url, timeout=40000)
-    await page.wait_for_load_state("domcontentloaded")
+    try:
+      page.goto(url, timeout=35000)
+      page.wait_for_load_state("domcontentloaded")
+      time.sleep(2)
 
-    # 2. Localiza o botão "Atos da Instituição" e dá os DOIS cliques
-    btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-    await btn_atos.wait_for(timeout=15000)
-    print("  👉 Abrindo aba de Atos da instituição (2 cliques)...")
-    await btn_atos.click()
-    await page.wait_for_timeout(1000)
-    await btn_atos.click()
+      # SEQUÊNCIA EXATA DO ATOS GITHUB.TXT:
+      botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
+      print("  👉 Abrindo aba de Atos da instituição (duplo clique)...")
+      botao.click()
+      time.sleep(1.5)
+      botao.click()
+      page.wait_for_timeout(6000)
 
-    # 3. Localiza o botão "IMPRIMIR PDF" e clica nele capturando o download
-    btn_pdf = page.locator(
-        "input[name='W0056BTNIMPRIMIR'], input[value='IMPRIMIR PDF']"
-    )
-    await btn_pdf.wait_for(timeout=15000)
-    print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
+      # Com a aba aberta, localiza o botão de Imprimir PDF
+      btn_pdf = page.locator(
+          "input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']"
+      )
+      btn_pdf.wait_for(state="attached", timeout=15000)
+      print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
 
-    async with page.expect_download(timeout=25000) as download_info:
-      await btn_pdf.click()
+      with page.expect_download(timeout=25000) as download_info:
+        btn_pdf.click()
 
-    download = await download_info.value
-    caminho_pdf = await download.path()
+      download = download_info.value
+      caminho_pdf = download.path()
 
-    conteudo_pdf_bytes = None
-    if caminho_pdf and os.path.exists(caminho_pdf):
-      with open(caminho_pdf, "rb") as f:
-        conteudo_pdf_bytes = f.read()
-      os.remove(caminho_pdf)
+      conteudo_pdf_bytes = None
+      if caminho_pdf and os.path.exists(caminho_pdf):
+        with open(caminho_pdf, "rb") as f:
+          conteudo_pdf_bytes = f.read()
+        os.remove(caminho_pdf)
 
-    await page.close()
+      if (
+          conteudo_pdf_bytes
+          and len(conteudo_pdf_bytes) > 500
+          and conteudo_pdf_bytes.startswith(b"%PDF")
+      ):
+        print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
+        atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
+        print(f"  🔍 Atos técnicos localizados e validados: {len(atos)}")
 
-    # 4. Lê o PDF e despacha para a planilha
-    if (
-        conteudo_pdf_bytes
-        and len(conteudo_pdf_bytes) > 500
-        and conteudo_pdf_bytes.startswith(b"%PDF")
-    ):
-      print(f"  ✅ PDF capturado com sucesso ({len(conteudo_pdf_bytes)} bytes)!")
-      atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-      print(f"  🔍 Atos técnicos localizados e validados: {len(atos)}")
+        if atos:
+          cabecalho = [
+              "Código da Instituição",
+              "Nome da Instituição",
+              "Município do Curso",
+              "Curso",
+              "Ato Regulatório",
+              "Situação",
+              "Modelo de Documento",
+              "Nº Documento",
+              "Validade",
+              "Data de Publicação",
+              "Página da Publicação",
+          ]
 
-      if atos:
-        cabecalho = [
-            "Código da Instituição",
-            "Nome da Instituição",
-            "Município do Curso",
-            "Curso",
-            "Ato Regulatório",
-            "Situação",
-            "Modelo de Documento",
-            "Nº Documento",
-            "Validade",
-            "Data de Publicação",
-            "Página da Publicação",
-        ]
+          linhas_tabela = [cabecalho]
+          for a in atos:
+            linhas_tabela.append([
+                a["Codigo_Instituicao"],
+                a["Nome_Instituicao"],
+                a["Municipio_Curso"],
+                a["Curso"],
+                a["Ato_Regulatorio"],
+                a["Situacao"],
+                a["Modelo_Documento"],
+                a["Numero_Documento"],
+                a["Validade"],
+                a["Data_Publicacao"],
+                a["Pagina_Publicacao"],
+            ])
 
-        linhas_tabela = [cabecalho]
-        for a in atos:
-          linhas_tabela.append([
-              a["Codigo_Instituicao"],
-              a["Nome_Instituicao"],
-              a["Municipio_Curso"],
-              a["Curso"],
-              a["Ato_Regulatorio"],
-              a["Situacao"],
-              a["Modelo_Documento"],
-              a["Numero_Documento"],
-              a["Validade"],
-              a["Data_Publicacao"],
-              a["Pagina_Publicacao"],
-          ])
-
-        print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
-        async with session_http.post(
-            URL_PLANILHA,
-            json=linhas_tabela,
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as resp:
-          texto_resp = await resp.text()
+          print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
+          resp = requests.post(URL_PLANILHA, json=linhas_tabela, timeout=30)
           print(
-              f"  ⭐ Status do Envio: HTTP {resp.status} - Resposta:"
-              f" {texto_resp}"
+              f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta:"
+              f" {resp.text}"
           )
+        else:
+          print("  ❌ Nenhum ato técnico atendeu aos filtros.")
       else:
-        print("  ❌ Nenhum ato técnico atendeu aos filtros.")
-    else:
-      print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
+        print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
 
-  except Exception as e_geral:
-    print(f"  ❌ Falha no processamento: {e_geral}")
-    await page.close()
+    except Exception as e_geral:
+      print(f"  ❌ Falha no processamento: {e_geral}")
 
+  browser.close()
 
-# ==============================================================================
-# 4. EXECUÇÃO
-# ==============================================================================
-async def main():
-  async with async_playwright() as p:
-    browser = await p.chromium.launch(
-        headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-    )
-    context = await browser.new_context(accept_downloads=True)
-
-    async with aiohttp.ClientSession() as session_http:
-      await processar_escola(context, 96, session_http)
-
-    await browser.close()
-
-
-if __name__ == "__main__":
-  asyncio.run(main())
-  print("\n🎉 Teste da instituição 96 finalizado!")
+print("\n🎉 Teste da instituição 96 finalizado!")
