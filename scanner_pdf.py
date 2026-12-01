@@ -134,8 +134,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     partes = re.split(
         r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE
     )
-    if partes and len(partes[0].strip()) > 3:
-      nome_instituicao = partes[0].strip()
+    if partes and len(partes.strip()) > 3:
+      nome_instituicao = partes.strip()
 
   m_mun = re.search(
       r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1000], re.IGNORECASE
@@ -143,10 +143,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   if m_mun:
     cand_m = m_mun.group(1).strip()
     partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-    if partes_m and partes_m[0].strip():
-      municipio_sede = partes_m[0].strip().upper()
+    if partes_m and partes_m.strip():
+      municipio_sede = partes_m.strip().upper()
 
-  blocos = re.split(r"\n(?=(?:####\s*)?(?:Ato\b|Ato Antigo\b))", texto_completo)
+  # Fatiamento direto onde começa cada ato pelo rótulo 'Ato Regulatório'
+  partes_brutas = re.split(
+      r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE
+  )
+  blocos = [b for b in partes_brutas if "Ato Regulatório" in b or "Ato" in b]
+
   linhas_extraidas = []
 
   for bloco in blocos:
@@ -159,7 +164,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     partes_ato = re.split(
         r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE
     )
-    ato_bruto = partes_ato[0].strip() if partes_ato else ""
+    ato_bruto = partes_ato.strip() if partes_ato else ""
     modalidade = identificar_modalidade(ato_bruto)
     if not modalidade:
       continue
@@ -183,8 +188,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
       partes_mod = re.split(
           r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE
       )
-      if partes_mod and partes_mod[0].strip():
-        modelo_doc = partes_mod[0].strip()
+      if partes_mod and partes_mod.strip():
+        modelo_doc = partes_mod.strip()
 
     # Município do Curso
     m_mc = re.search(
@@ -195,8 +200,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
       partes_mc = re.split(
           r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE
       )
-      if partes_mc and len(partes_mc[0].strip()) > 2:
-        municipio_curso = partes_mc[0].strip().upper()
+      if partes_mc and len(partes_mc.strip()) > 2:
+        municipio_curso = partes_mc.strip().upper()
 
     # Nº Documento
     m_num = re.search(
@@ -247,7 +252,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
     # Cursos Técnicos
     cursos = []
-    for linha in bloco.splitlines():
+    # Pega apenas as linhas até o próximo 'Ato'
+    linhas_bloco = bloco.splitlines()[:25]
+    for linha in linhas_bloco:
       l_norm = normalizar(linha)
       if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
         cand_c = re.sub(r"^[>\s]+", "", linha.strip())
