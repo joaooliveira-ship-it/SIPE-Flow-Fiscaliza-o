@@ -98,14 +98,13 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    # 🎯 CAPTURA CORRETA DO NOME DA INSTITUIÇÃO (COM partes[0])
+    # Captura correta do Nome da Instituição (sem cortar a palavra Mantenedora)
     m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^\n\r]+)", texto_completo, re.IGNORECASE)
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        nome_limpo = partes[0].strip().strip(" -–:")
-        if len(nome_limpo) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", nome_limpo)
+        if partes and len(partes[0].strip()) > 3:
+            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
@@ -236,7 +235,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave]:
+        elif data_item > consolidados[chave][0]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -308,4 +307,4 @@ with sync_playwright() as p:
 
     browser.close()
 
-print("\n🎉 Teste finalizado com sucesso e base blindada!")
+print("\n🎉 Teste finalizado com sucesso!")
