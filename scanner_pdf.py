@@ -72,32 +72,8 @@ if not URL_PLANILHA:
 else:
   print('🔗 Conexão com Google Planilhas identificada.')
 
-# Carrega os códigos das instituições
-arquivos = os.listdir('.')
-pdf_codigos = next(
-    (
-        f
-        for f in arquivos
-        if f.lower().endswith('.pdf')
-        and ('CODIG' in normalizar(f) or 'ESCOL' in normalizar(f))
-    ),
-    None,
-)
-
-if not pdf_codigos:
-  pdf_codigos = next(
-      (f for f in arquivos if f.lower().endswith('.pdf')), 'albert.pdf'
-  )
-
-codigos = []
-if os.path.exists(pdf_codigos):
-  r = PdfReader(pdf_codigos)
-  for pag in r.pages:
-    for n in re.findall(r'\b\d{1,5}\b', pag.extract_text() or ''):
-      num = int(n)
-      if 1 <= num <= 99999:
-        codigos.append(num)
-  codigos = list(dict.fromkeys(codigos))
+# 🎯 TESTE DE FOGO COM APENAS 1 INSTITUIÇÃO CONFIRMADA (PELEGRINO CIPRIANI / ALBERT EINSTEIN)
+codigos = [96]
 
 print(f'📖 {len(codigos)} instituições na fila de extração.\n')
 
