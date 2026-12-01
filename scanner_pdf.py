@@ -30,11 +30,9 @@ URL_PLANILHA = (
 # 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96
 codigos = [96]
 
-print(f"📖 {len(codigos)} instituições na fila de extração.\n")
-
 
 # ==============================================================================
-# 1. IDENTIFICADOR DE MODALIDADES TÉCNICAS
+# 1. IDENTIFICADOR ROBUSTO DAS MODALIDADES TÉCNICAS DO SIPE
 # ==============================================================================
 def identificar_modalidade(ato_bruto):
   norm = re.sub(r"[^A-Z0-9]", "", normalizar(ato_bruto))
@@ -112,7 +110,7 @@ def identificar_modalidade(ato_bruto):
 
 
 # ==============================================================================
-# 2. PARSER ROBUSTO DAS 11 COLUNAS DA ABA ATOS
+# 2. PARSER DAS 11 COLUNAS DA ABA ATOS
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
@@ -245,7 +243,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     pag_pub = m_pag.group(1).strip() if m_pag else ""
 
-    # Cursos
+    # Cursos Técnicos
     cursos = []
     for linha in bloco.splitlines():
       l_norm = normalizar(linha)
@@ -291,7 +289,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO BLINDADO NO GENEXUS
+# 3. NAVEGAÇÃO E ACIONAMENTO NO GENEXUS
 # ==============================================================================
 async def processar_escola(context, cod, session_http):
   url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
@@ -300,48 +298,56 @@ async def processar_escola(context, cod, session_http):
   page = await context.new_page()
 
   try:
-    await page.goto(url, timeout=35000)
+    await page.goto(url, timeout=40000)
     await page.wait_for_load_state("domcontentloaded")
 
-    # 1. Clica no botão oficial da aba de Atos
+    # 1. Localiza e aciona a aba de Atos
     btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
     await btn_atos.wait_for(state="attached", timeout=12000)
     print("  👉 Abrindo aba de Atos da instituição...")
-    await btn_atos.click()
-    await page.wait_for_timeout(1500)
-    # Segundo clique de garantia caso o primeiro apenas foque a aba
-    try:
-      await btn_atos.click(timeout=2000)
-    except Exception:
-      pass
+    await page.evaluate("""() => {
+            const b = document.querySelector("input[name='BTATOSDAINSTITUICAO']");
+            if (b) { b.click(); }
+        }""")
+    await page.wait_for_timeout(2000)
 
     # 2. Localiza o botão IMPRIMIR PDF no DOM
     btn_pdf = page.locator(
-        "input[name='W0056BTNIMPRIMIR'], input[value='IMPRIMIR PDF']"
+        "input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']"
     )
     await btn_pdf.wait_for(state="attached", timeout=15000)
     print("  📄 Acionando IMPRIMIR PDF e capturando relatório...")
 
     conteudo_pdf_bytes = None
 
-    # 3. Dispara o evento exato que funcionou
-    async with page.expect_download(timeout=20000) as download_info:
-      await page.evaluate("""() => {
-                if (typeof gx !== 'undefined' && gx.evt) {
-                    try { gx.evt.setGridEvt(72, null); } catch(e){}
-                    gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
-                } else {
-                    const btn = document.querySelector("input[name='W0056BTNIMPRIMIR']") || document.querySelector("input[value='IMPRIMIR PDF']");
-                    if (btn) btn.click();
-                }
-            }""")
-
-    download = await download_info.value
-    caminho_temp = await download.path()
-    if caminho_temp and os.path.exists(caminho_temp):
-      with open(caminho_temp, "rb") as f:
-        conteudo_pdf_bytes = f.read()
-      os.remove(caminho_temp)
+    # Dispara o evento oficial GeneXus capturando o download
+    try:
+      async with page.expect_download(timeout=18000) as download_info:
+        await page.evaluate("""() => {
+                    if (typeof gx !== 'undefined' && gx.evt) {
+                        try { gx.evt.setGridEvt(72, null); } catch(e){}
+                        gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
+                    } else {
+                        const btn = document.querySelector("input[name*='BTNIMPRIMIR']");
+                        if (btn) btn.click();
+                    }
+                }""")
+      download = await download_info.value
+      caminho_temp = await download.path()
+      if caminho_temp and os.path.exists(caminho_temp):
+        with open(caminho_temp, "rb") as f:
+          conteudo_pdf_bytes = f.read()
+        os.remove(caminho_temp)
+    except Exception as e_dl:
+      print(f"  ⚠️ Tentando captura em abas secundárias: {e_dl}")
+      for p in context.pages:
+        if p != page and (
+            "pdf" in p.url.lower() or "report" in p.url.lower() or ".aspx" in p.url
+        ):
+          resp_pdf = await p.request.get(p.url)
+          conteudo_pdf_bytes = await resp_pdf.body()
+          await p.close()
+          break
 
     await page.close()
 
@@ -406,7 +412,11 @@ async def processar_escola(context, cod, session_http):
     await page.close()
 
 
+# ==============================================================================
+# 4. EXECUÇÃO
+# ==============================================================================
 async def main():
+  print(f"📖 {len(codigos)} instituições na fila de extração.\n")
   async with async_playwright() as p:
     browser = await p.chromium.launch(
         headless=True,
