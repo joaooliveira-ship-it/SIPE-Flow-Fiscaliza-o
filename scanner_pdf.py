@@ -18,27 +18,22 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # ==============================================================================
-# LEITURA DOS CÓDIGOS DO ARQUIVO CÓDIGOS SIPE ESCOLAS.pdf (PYTHON PURO, SEM DEPENDÊNCIAS)
+# LEITURA DOS CÓDIGOS DO ARQUIVO CODIGOS SIPE.txt (INSTANTÂNEO E LIMPO)
 # ==============================================================================
-nome_arquivo_pdf = "CÓDIGOS SIPE ESCOLAS.pdf"
-if not os.path.exists(nome_arquivo_pdf):
+nome_arquivo_txt = "CODIGOS SIPE.txt"
+if not os.path.exists(nome_arquivo_txt):
     for f in os.listdir("."):
-        if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".pdf"):
-            nome_arquivo_pdf = f
+        if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".txt"):
+            nome_arquivo_txt = f
             break
 
 codigos = []
-try:
-    with open(nome_arquivo_pdf, "rb") as f:
-        reader = PdfReader(f, strict=False)
-        for page in reader.pages:
-            texto_pag = page.extract_text() or ""
-            for n in re.findall(r"\b\d+\b", texto_pag):
-                cod = int(n)
-                if cod not in codigos:
-                    codigos.append(cod)
-except Exception as e:
-    print(f"Aviso na leitura do arquivo de códigos: {e}")
+with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
+    for linha in f:
+        for n in re.findall(r"\b\d+\b", linha):
+            cod = int(n)
+            if cod not in codigos:
+                codigos.append(cod)
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
