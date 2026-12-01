@@ -17,103 +17,121 @@ def normalizar(txt):
       for c in unicodedata.normalize("NFD", str(txt))
       if unicodedata.category(c) != "Mn"
   )
-  return re.sub(r"[^A-Z0-9]", "", txt.upper())
+  return re.sub(r"\s+", " ", txt.upper()).strip()
 
 
-# ==============================================================================
-# AS 14 MODALIDADES OFICIAIS (TEXTO COMPLETO PARA A PLANILHA)
-# ==============================================================================
-MODALIDADES_OFICIAIS = [
-    "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE",
-    "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE",
-    "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE",
-    "AUTORIZAÇÃO PARA TURMAS ESPECIAIS",
-    "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE",
-    "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE SEDE",
-    "AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE",
-    (
-        "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
-        " CONVALIDAÇÃO DE ESTUDOS"
-    ),
-    (
-        "AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE"
-        " CONVALIDAÇÃO DE ESTUDOS"
-    ),
-    "AUTORIZAÇÃO PARA TURMAS ESPECIAIS CONVALIDAÇÃO DE ESTUDOS",
-    (
-        "AUTORIZAÇÃO ED. PROFISSIONAL ENSINO MEDIO INTEGRADO CONVALIDAÇÃO DE"
-        " ESTUDOS"
-    ),
-    "ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD",
-    (
-        "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE"
-        " SEDE CONVALIDAÇÃO DE ESTUDOS"
-    ),
-    (
-        "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
-        " EM EAD"
-    ),
-]
-
-# Gera chaves normalizadas para casamento perfeito
-CHAVES_NORM = {normalizar(m): m for m in MODALIDADES_OFICIAIS}
-
+# URL do Webhook do Google Apps Script
 URL_PLANILHA = (
     os.environ.get("URL_GOOGLE_PLANILHA")
     or os.environ.get("WEBHOOK_DOCS_URL")
     or ""
 )
 
+# 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96 (PELEGRINO CIPRIANI)
 codigos =
 
+print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
+
+# ==============================================================================
+# IDENTIFICADOR ROBUSTO DAS MODALIDADES TÉCNICAS DO SIPE
+# ==============================================================================
 def identificar_modalidade(ato_bruto):
-  ato_limpo = normalizar(ato_bruto)
+  norm_sem_espaco = re.sub(r"[^A-Z0-9]", "", normalizar(ato_bruto))
 
-  # 1. Busca direta por equivalência
-  for k_norm, nome_oficial in CHAVES_NORM.items():
-    if k_norm in ato_limpo or ato_limpo in k_norm:
-      return nome_oficial
+  # Rejeita polos, credenciamento geral, mudança de endereço/denominação
+  if any(
+      p in norm_sem_espaco
+      for p in ["POLO", "MUDANCA", "CREDENCIAMENTO", "NOVAAUTORIZACAO"]
+  ):
+    return None
 
-  # 2. Tratamento para textos truncados pelo SIPE (ex: SUBSEQUE ao invés de SUBSEQUENTE)
-  if "CONCOMITANTE" in ato_limpo and "SUBSEQ" in ato_limpo:
-    if "EAD" in ato_limpo:
-      if "ARTICULADO" in ato_limpo:
-        return (
-            "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E"
-            " SUBSEQUENTE EM EAD"
-        )
-      return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE EM EAD"
-    if "ARTICULADO" in ato_limpo:
-      return "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
-    return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE"
+  # 1. Autorização de Curso (Ato Antigo / Geral de Curso Técnico)
+  if "AUTORIZACAODECURSO" in norm_sem_espaco or norm_sem_espaco.endswith(
+      "AUTORIZACAOCURSO"
+  ):
+    return "AUTORIZAÇÃO DE CURSO"
 
-  if "SUBSEQ" in ato_limpo and "EDPROFISSIONAL" in ato_limpo:
-    return "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE"
+  # 2. Especialização Técnica
+  if "ESPECIALIZA" in norm_sem_espaco:
+    if "EAD" in norm_sem_espaco:
+      return "ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD"
+    return "ESPECIALIZAÇÃO DE EDUCAÇÃO PROFISSIONAL NIVEL MÉDIO"
 
-  if "CONCOMITANTE" in ato_limpo and "EDPROFISSIONAL" in ato_limpo:
-    return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE"
-
-  if "TURMASESPECIAIS" in ato_limpo or "TURMAESPECIAL" in ato_limpo:
+  # 3. Turmas Especiais
+  if "TURMASESPECIAIS" in norm_sem_espaco or "TURMAESPECIAL" in norm_sem_espaco:
+    if "CONVALIDACAO" in norm_sem_espaco:
+      return "AUTORIZAÇÃO PARA TURMAS ESPECIAIS CONVALIDAÇÃO DE ESTUDOS"
     return "AUTORIZAÇÃO PARA TURMAS ESPECIAIS"
 
-  if "FORADSEDE" in ato_limpo or "FORADESEDE" in ato_limpo:
+  # 4. Fora de Sede
+  if "FORADESEDE" in norm_sem_espaco or "FORADSEDE" in norm_sem_espaco:
+    if "CONVALIDACAO" in norm_sem_espaco:
+      return (
+          "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE"
+          " SEDE CONVALIDAÇÃO DE ESTUDOS"
+      )
+    if "ARTICULADO" in norm_sem_espaco:
+      return (
+          "AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE"
+      )
     return (
         "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE"
         " SEDE"
     )
 
-  if "ESPECIALIZACAO" in ato_limpo and "EAD" in ato_limpo:
-    return "ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD"
+  # 5. Articulado / Concomitante / Subsequente / Integrado (cobre textos com 'SUBSEQUE')
+  if any(
+      k in norm_sem_espaco
+      for k in ["CONCOMITANTE", "SUBSEQ", "INTEGRADO", "ARTICULADO"]
+  ):
+    is_ead = "EAD" in norm_sem_espaco
+    is_articulado = "ARTICULADO" in norm_sem_espaco
+    is_convalida = "CONVALIDA" in norm_sem_espaco
+
+    if is_ead:
+      if is_articulado:
+        return (
+            "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
+            " EM EAD"
+        )
+      return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE EM EAD"
+
+    if is_convalida:
+      if "INTEGRADO" in norm_sem_espaco:
+        return (
+            "AUTORIZAÇÃO ED. PROFISSIONAL ENSINO MEDIO INTEGRADO CONVALIDAÇÃO"
+            " DE ESTUDOS"
+        )
+      return (
+          "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
+          " CONVALIDAÇÃO DE ESTUDOS"
+      )
+
+    if is_articulado:
+      return "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
+    if "CONCOMITANTE" in norm_sem_espaco and "SUBSEQ" in norm_sem_espaco:
+      return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE"
+    if "SUBSEQ" in norm_sem_espaco:
+      return "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE"
+    if "CONCOMITANTE" in norm_sem_espaco:
+      return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE"
+
+  # Se for autorização com perfil profissional técnico
+  if "AUTORIZACAO" in norm_sem_espaco and "PROFISSIONAL" in norm_sem_espaco:
+    return ato_bruto.strip()
 
   return None
 
 
+# ==============================================================================
+# PARSER DAS 11 COLUNAS DA ABA ATOS
+# ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
     reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
-    paginas_texto = [p.extract_text() or "" for p in reader.pages]
-    texto_completo = "\n".join(paginas_texto)
+    paginas = [p.extract_text() or "" for p in reader.pages]
+    texto_completo = "\n".join(paginas)
   except Exception as e:
     print(f"  ❌ Erro ao ler PDF: {e}")
     return []
@@ -141,8 +159,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if cand_m:
       municipio_sede = cand_m.upper()
 
-  # Divide os blocos por Ato ou Ato Antigo
-  blocos = re.split(r"\n(?=Ato\b|Ato Antigo\b)", texto_completo)
+  blocos = re.split(r"\n(?=(?:####\s*)?(?:Ato\b|Ato Antigo\b))", texto_completo)
   linhas_extraidas = []
 
   for bloco in blocos:
@@ -152,12 +169,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if not m_ato:
       continue
 
-    ato_bruto = m_ato.group(1).strip()
-    ato_bruto = re.split(r"Situa[çc][ãa]o", ato_bruto, flags=re.IGNORECASE)[
-        0
-    ].strip()
-
-    # Validação do ato
+    ato_bruto = re.split(
+        r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE
+    ).strip()
     modalidade_oficial = identificar_modalidade(ato_bruto)
     if not modalidade_oficial:
       continue
@@ -174,7 +188,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
     # Modelo de Documento
     m_mod = re.search(
-        r"Modelo de Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE
+        r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)",
+        bloco,
+        re.IGNORECASE,
     )
     modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
     if m_mod:
@@ -200,7 +216,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
     # Nº Documento
     m_num = re.search(
-        r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.]+)", bloco, re.IGNORECASE
+        r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE
     )
     num_doc = m_num.group(1).strip() if m_num else "S/N"
 
@@ -237,9 +253,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         except Exception:
           pass
 
-    # Página
+    # Página da Publicação
     m_pag = re.search(
-        r"P[áa]gina da Publica[çc][ãa]o\s*:\s*([0-9\/\-\s]+)",
+        r"P[áa]gina da Publica[çc][ãa]o\s*:\s*([0-9\/\-\sE]+)",
         bloco,
         re.IGNORECASE,
     )
@@ -248,16 +264,10 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     # Extração dos Cursos Técnicos
     cursos_encontrados = []
     for linha in bloco.splitlines():
-      l_limpa = linha.strip()
-      l_norm = normalizar(l_limpa)
-      if (
-          "TECNICOEM" in l_norm
-          or "TECNICO" in l_norm
-          or "ESPECIALIZACAO" in l_norm
-      ):
-        # Remove eventuais cabeçalhos de hierarquia (> ENSINO MÉDIO...)
-        partes = re.split(r">", l_limpa)
-        cand_curso = partes[-1].strip()
+      l_norm = normalizar(linha)
+      if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
+        cand_curso = re.sub(r"^[>\s]+", "", linha.strip())
+        # Filtra cabeçalhos genéricos
         if (
             "TECNICO" in normalizar(cand_curso)
             or "ESPECIALIZACAO" in normalizar(cand_curso)
@@ -265,6 +275,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
           cursos_encontrados.append(cand_curso)
 
     cursos_encontrados = list(dict.fromkeys(cursos_encontrados))
+    if not cursos_encontrados:
+      continue
 
     for c_final in cursos_encontrados:
       linhas_extraidas.append({
@@ -282,7 +294,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
           "_dt_fim": dt_fim_ref,
       })
 
-  # Consolidação: mantém o ato mais recente por (Município + Curso)
+  # Mantém o ato mais recente por par (Município + Curso)
   consolidados = {}
   for item in linhas_extraidas:
     chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
@@ -299,6 +311,9 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   return saida
 
 
+# ==============================================================================
+# NAVEGAÇÃO E ACIONAMENTO NO GENEXUS
+# ==============================================================================
 async def processar_escola(context, cod, session_http):
   url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
   print(f"[1/1] Consultando cód. {cod}...")
@@ -364,7 +379,6 @@ async def processar_escola(context, cod, session_http):
       print(f"  🔍 Atos técnicos localizados e validados: {len(atos)}")
 
       if atos:
-        # Monta a matriz compatível com a aba Atos
         cabecalho = [
             "Código da Instituição",
             "Nome da Instituição",
