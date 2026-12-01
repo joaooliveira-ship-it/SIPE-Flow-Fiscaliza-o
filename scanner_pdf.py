@@ -17,10 +17,51 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# 🎯 Instituição de teste blindada
-ID_INSTITUICAO_TESTE = 96
-codigos = [ID_INSTITUICAO_TESTE]
+# ==============================================================================
+# CARREGAMENTO DOS CÓDIGOS DAS INSTITUIÇÕES (CÓDIGOS SIPE ESCOLAS.pdf)
+# ==============================================================================
+def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
+    caminho = None
+    # Trata variações de nome de arquivo (com ou sem acento)
+    for arq in [nome_arquivo, "CODIGOS SIPE ESCOLAS.pdf", "codigos_sipe_escolas.pdf"]:
+        if os.path.exists(arq):
+            caminho = arq
+            break
+            
+    if not caminho:
+        for f in os.listdir("."):
+            if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".pdf"):
+                caminho = f
+                break
+                
+    if not caminho:
+        print(f"⚠️ Arquivo '{nome_arquivo}' não encontrado no repositório. Usando código 96.")
+        return [1]
 
+    print(f"📄 Lendo arquivo de instituições: '{caminho}'...")
+    codigos_lista = []
+    try:
+        reader = PdfReader(caminho, strict=False)
+        for pagina in reader.pages:
+            txt = pagina.extract_text() or ""
+            for linha in txt.splitlines():
+                linha_limpa = linha.strip()
+                if linha_limpa.isdigit():
+                    cod = int(linha_limpa)
+                    if cod not in codigos_lista:
+                        codigos_lista.append(cod)
+                else:
+                    for n in re.findall(r"\b\d+\b", linha_limpa):
+                        cod = int(n)
+                        if cod not in codigos_lista:
+                            codigos_lista.append(cod)
+    except Exception as e:
+        print(f"❌ Erro ao ler PDF de códigos: {e}")
+        return [1]
+
+    return codigos_lista if codigos_lista else [1]
+
+codigos = carregar_codigos_sipe()
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
@@ -103,15 +144,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes[0].strip()) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
+        if partes and len(partes.strip()) > 3:
+            nome_instituicao = re.sub(r"\s+", " ", partes.strip()).strip(" -–:")
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m[0].strip():
-            municipio_sede = partes_m[0].strip().upper()
+        if partes_m and partes_m.strip():
+            municipio_sede = partes_m.strip().upper()
 
     # Fatiamento onde cada ato regulatório começa
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
@@ -123,7 +164,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato[0].strip() if partes_ato else ""
+        ato_bruto = partes_ato.strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -133,24 +174,24 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit[0].strip():
-                situacao = partes_sit[0].strip().strip("*").strip()
+            if partes_sit and partes_sit.strip():
+                situacao = partes_sit.strip().strip("*").strip()
 
         # Modelo de Documento
         m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod[0].strip():
-                modelo_doc = partes_mod[0].strip()
+            if partes_mod and partes_mod.strip():
+                modelo_doc = partes_mod.strip()
 
         # Município do Curso
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc[0].strip()) > 2:
-                municipio_curso = partes_mc[0].strip().upper()
+            if partes_mc and len(partes_mc.strip()) > 2:
+                municipio_curso = partes_mc.strip().upper()
 
         # Nº Documento
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
@@ -198,7 +239,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas[0].strip().strip("*").strip()
+                cand_c = partes_limpas.strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -235,7 +276,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave][0]:
+        elif data_item > consolidados[chave]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -307,4 +348,4 @@ with sync_playwright() as p:
 
     browser.close()
 
-print("\n🎉 Teste finalizado com sucesso!")
+print("\n🎉 Varredura finalizada com sucesso!")
