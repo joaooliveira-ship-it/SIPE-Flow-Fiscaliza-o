@@ -98,12 +98,13 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
+    # Captura precisa do Nome da Instituição no primeiro bloco
     m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^\n\r]+)", texto_completo, re.IGNORECASE)
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE)
         if partes and len(partes[0].strip()) > 3:
-            nome_instituicao = partes[0].strip()
+            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
