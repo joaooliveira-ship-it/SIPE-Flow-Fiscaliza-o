@@ -19,11 +19,11 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # ==============================================================================
-# LEITURA INSTANTÂNEA DOS CÓDIGOS (SEM TRAVAR EM OBJECT STREAMS)
+# LEITURA DA LISTA DE CÓDIGOS DO PDF (CÓDIGOS SIPE ESCOLAS.pdf)
 # ==============================================================================
-def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
+def carregar_codigos_sipe():
     caminho = None
-    for arq in [nome_arquivo, "CODIGOS SIPE ESCOLAS.pdf", "codigos_sipe_escolas.pdf"]:
+    for arq in ["CÓDIGOS SIPE ESCOLAS.pdf", "CODIGOS SIPE ESCOLAS.pdf", "codigos_sipe_escolas.pdf"]:
         if os.path.exists(arq):
             caminho = arq
             break
@@ -33,30 +33,23 @@ def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
             if "CODIGO" in f.upper() and "SIPE" in f.upper() and f.endswith(".pdf"):
                 caminho = f
                 break
-                
+
     if not caminho:
-        print(f"⚠️ Arquivo '{nome_arquivo}' não encontrado no repositório. Usando código 96.", flush=True)
-        return [1]
+        return [96]
 
-    print(f"📄 Extraindo códigos de '{caminho}'...", flush=True)
     codigos_lista = []
-
-    # 1. Tenta extrair com pdftotext nativo (Ultra-rápido em C++, lê em 0.5s sem travar)
     try:
         res = subprocess.run(["pdftotext", caminho, "-"], capture_output=True, text=True, timeout=15)
         if res.returncode == 0 and res.stdout:
-            for linha in res.stdout.splitlines():
-                for n in re.findall(r"\b\d+\b", linha):
-                    cod = int(n)
-                    if cod not in codigos_lista:
-                        codigos_lista.append(cod)
+            for n in re.findall(r"\b\d+\b", res.stdout):
+                cod = int(n)
+                if cod not in codigos_lista:
+                    codigos_lista.append(cod)
             if codigos_lista:
-                print(f"  ✓ {len(codigos_lista)} códigos de instituições carregados instantaneamente!", flush=True)
                 return codigos_lista
     except Exception:
         pass
 
-    # 2. Fallback com pypdf caso pdftotext não esteja disponível no ambiente
     try:
         reader = PdfReader(caminho, strict=False)
         for pagina in reader.pages:
@@ -65,13 +58,13 @@ def carregar_codigos_sipe(nome_arquivo="CÓDIGOS SIPE ESCOLAS.pdf"):
                 cod = int(n)
                 if cod not in codigos_lista:
                     codigos_lista.append(cod)
-    except Exception as e:
-        print(f"❌ Erro ao ler PDF de códigos: {e}", flush=True)
+    except Exception:
+        pass
 
-    return codigos_lista if codigos_lista else [1]
+    return codigos_lista if codigos_lista else [96]
 
 codigos = carregar_codigos_sipe()
-print(f"📖 {len(codigos)} instituições na fila de extração.\n", flush=True)
+print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
 # ==============================================================================
@@ -142,7 +135,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
         texto_completo = "\n".join(paginas)
     except Exception as e:
-        print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
+        print(f"  ❌ Erro ao ler PDF: {e}")
         return []
 
     nome_instituicao = f"Instituição Cód. {cod}"
@@ -153,15 +146,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes.strip()) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", partes.strip()).strip(" -–:")
+        if partes and len(partes[0].strip()) > 3:
+            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m.strip():
-            municipio_sede = partes_m.strip().upper()
+        if partes_m and partes_m[0].strip():
+            municipio_sede = partes_m[0].strip().upper()
 
     # Fatiamento onde cada ato regulatório começa
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
@@ -173,7 +166,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato.strip() if partes_ato else ""
+        ato_bruto = partes_ato[0].strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -183,24 +176,24 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit.strip():
-                situacao = partes_sit.strip().strip("*").strip()
+            if partes_sit and partes_sit[0].strip():
+                situacao = partes_sit[0].strip().strip("*").strip()
 
         # Modelo de Documento
         m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod.strip():
-                modelo_doc = partes_mod.strip()
+            if partes_mod and partes_mod[0].strip():
+                modelo_doc = partes_mod[0].strip()
 
         # Município do Curso
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc.strip()) > 2:
-                municipio_curso = partes_mc.strip().upper()
+            if partes_mc and len(partes_mc[0].strip()) > 2:
+                municipio_curso = partes_mc[0].strip().upper()
 
         # Nº Documento
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
@@ -248,7 +241,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas.strip().strip("*").strip()
+                cand_c = partes_limpas[0].strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -285,7 +278,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave]:
+        elif data_item > consolidados[chave][0]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -307,7 +300,7 @@ with sync_playwright() as p:
 
     for i, cod in enumerate(codigos, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...", flush=True)
+        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...")
 
         try:
             page.goto(url, timeout=35000)
@@ -315,7 +308,7 @@ with sync_playwright() as p:
             time.sleep(2)
 
             botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...", flush=True)
+            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...")
             botao.click()
             time.sleep(1.5)
             botao.click()
@@ -323,7 +316,7 @@ with sync_playwright() as p:
 
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
             btn_pdf.wait_for(state="attached", timeout=15000)
-            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...", flush=True)
+            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
 
             with page.expect_download(timeout=25000) as download_info:
                 btn_pdf.click()
@@ -338,23 +331,23 @@ with sync_playwright() as p:
                 os.remove(caminho_pdf)
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
-                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!", flush=True)
+                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-                print(f"  🔍 Atos consolidados e validados: {len(atos)}", flush=True)
+                print(f"  🔍 Atos consolidados e validados: {len(atos)}")
 
                 if atos:
-                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...", flush=True)
+                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
                     payload = {"dados": atos}
                     resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
-                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}", flush=True)
+                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}")
                 else:
-                    print("  ❌ Nenhum ato técnico atendeu aos filtros.", flush=True)
+                    print("  ❌ Nenhum ato técnico atendeu aos filtros.")
             else:
-                print("  ❌ Falha: Os bytes do PDF não foram recebidos.", flush=True)
+                print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
 
         except Exception as e_geral:
-            print(f"  ❌ Falha no processamento: {e_geral}", flush=True)
+            print(f"  ❌ Falha no processamento: {e_geral}")
 
     browser.close()
 
-print("\n🎉 Varredura finalizada com sucesso!", flush=True)
+print("\n🎉 Varredura finalizada com sucesso!")
