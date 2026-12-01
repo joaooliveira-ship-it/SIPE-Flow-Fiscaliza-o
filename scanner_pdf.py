@@ -27,51 +27,43 @@ URL_PLANILHA = (
     or ""
 )
 
-# 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96 (PELEGRINO CIPRIANI)
-codigos = [1]
+# 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96
+codigos = [96]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
 
 # ==============================================================================
-# IDENTIFICADOR ROBUSTO DAS MODALIDADES TÉCNICAS DO SIPE
+# 1. IDENTIFICADOR DE MODALIDADES TÉCNICAS
 # ==============================================================================
 def identificar_modalidade(ato_bruto):
-  norm_sem_espaco = re.sub(r"[^A-Z0-9]", "", normalizar(ato_bruto))
+  norm = re.sub(r"[^A-Z0-9]", "", normalizar(ato_bruto))
 
-  # Rejeita polos, credenciamento geral, mudança de endereço/denominação
   if any(
-      p in norm_sem_espaco
-      for p in ["POLO", "MUDANCA", "CREDENCIAMENTO", "NOVAAUTORIZACAO"]
+      p in norm for p in ["POLO", "MUDANCA", "CREDENCIAMENTO", "NOVAAUTORIZACAO"]
   ):
     return None
 
-  # 1. Autorização de Curso (Ato Antigo / Geral de Curso Técnico)
-  if "AUTORIZACAODECURSO" in norm_sem_espaco or norm_sem_espaco.endswith(
-      "AUTORIZACAOCURSO"
-  ):
+  if "AUTORIZACAODECURSO" in norm or norm.endswith("AUTORIZACAOCURSO"):
     return "AUTORIZAÇÃO DE CURSO"
 
-  # 2. Especialização Técnica
-  if "ESPECIALIZA" in norm_sem_espaco:
-    if "EAD" in norm_sem_espaco:
+  if "ESPECIALIZA" in norm:
+    if "EAD" in norm:
       return "ESPECIALIZAÇÃO TÉCNICA DE NIVEL MÉDIO EAD"
     return "ESPECIALIZAÇÃO DE EDUCAÇÃO PROFISSIONAL NIVEL MÉDIO"
 
-  # 3. Turmas Especiais
-  if "TURMASESPECIAIS" in norm_sem_espaco or "TURMAESPECIAL" in norm_sem_espaco:
-    if "CONVALIDACAO" in norm_sem_espaco:
+  if "TURMASESPECIAIS" in norm or "TURMAESPECIAL" in norm:
+    if "CONVALIDACAO" in norm:
       return "AUTORIZAÇÃO PARA TURMAS ESPECIAIS CONVALIDAÇÃO DE ESTUDOS"
     return "AUTORIZAÇÃO PARA TURMAS ESPECIAIS"
 
-  # 4. Fora de Sede
-  if "FORADESEDE" in norm_sem_espaco or "FORADSEDE" in norm_sem_espaco:
-    if "CONVALIDACAO" in norm_sem_espaco:
+  if "FORADESEDE" in norm or "FORADSEDE" in norm:
+    if "CONVALIDACAO" in norm:
       return (
           "AUTORIZAÇÃO DA EDUCAÇÃO PROFISSIONAL TECNICA DE NIVEL MÉDIO FORA DE"
           " SEDE CONVALIDAÇÃO DE ESTUDOS"
       )
-    if "ARTICULADO" in norm_sem_espaco:
+    if "ARTICULADO" in norm:
       return (
           "AUTORIZAÇÃO CURSO FORA DE SEDE ARTICULADO CONCOMITANTE E SUBSEQUENTE"
       )
@@ -80,14 +72,10 @@ def identificar_modalidade(ato_bruto):
         " SEDE"
     )
 
-  # 5. Articulado / Concomitante / Subsequente / Integrado (cobre textos com 'SUBSEQUE')
-  if any(
-      k in norm_sem_espaco
-      for k in ["CONCOMITANTE", "SUBSEQ", "INTEGRADO", "ARTICULADO"]
-  ):
-    is_ead = "EAD" in norm_sem_espaco
-    is_articulado = "ARTICULADO" in norm_sem_espaco
-    is_convalida = "CONVALIDA" in norm_sem_espaco
+  if any(k in norm for k in ["CONCOMITANTE", "SUBSEQ", "INTEGRADO", "ARTICULADO"]):
+    is_ead = "EAD" in norm
+    is_articulado = "ARTICULADO" in norm
+    is_convalida = "CONVALIDA" in norm
 
     if is_ead:
       if is_articulado:
@@ -98,7 +86,7 @@ def identificar_modalidade(ato_bruto):
       return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE EM EAD"
 
     if is_convalida:
-      if "INTEGRADO" in norm_sem_espaco:
+      if "INTEGRADO" in norm:
         return (
             "AUTORIZAÇÃO ED. PROFISSIONAL ENSINO MEDIO INTEGRADO CONVALIDAÇÃO"
             " DE ESTUDOS"
@@ -110,21 +98,21 @@ def identificar_modalidade(ato_bruto):
 
     if is_articulado:
       return "AUTORIZAÇÃO ED.PROFISSIONAL ARTICULADO CONCOMITANTE E SUBSEQUENTE"
-    if "CONCOMITANTE" in norm_sem_espaco and "SUBSEQ" in norm_sem_espaco:
+    if "CONCOMITANTE" in norm and "SUBSEQ" in norm:
       return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE E SUBSEQUENTE"
-    if "SUBSEQ" in norm_sem_espaco:
+    if "SUBSEQ" in norm:
       return "AUTORIZAÇÃO ED.PROFISSIONAL SUBSEQUENTE"
-    if "CONCOMITANTE" in norm_sem_espaco:
+    if "CONCOMITANTE" in norm:
       return "AUTORIZAÇÃO ED.PROFISSIONAL CONCOMITANTE"
 
-  if "AUTORIZACAO" in norm_sem_espaco and "PROFISSIONAL" in norm_sem_espaco:
+  if "AUTORIZACAO" in norm and "PROFISSIONAL" in norm:
     return ato_bruto.strip()
 
   return None
 
 
 # ==============================================================================
-# PARSER DAS 11 COLUNAS DA ABA ATOS
+# 2. PARSER ROBUSTO DAS 11 COLUNAS DA ABA ATOS
 # ==============================================================================
 def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   try:
@@ -143,22 +131,20 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   )
   if m_inst:
     cand = m_inst.group(1).strip()
-    partes_nome = re.split(
+    partes = re.split(
         r"Munic[íi]pio|Mantenedora|CNPJ", cand, flags=re.IGNORECASE
     )
-    cand = partes_nome.strip()
-    if len(cand) > 3:
-      nome_instituicao = cand
+    if partes and len(partes[0].strip()) > 3:
+      nome_instituicao = partes[0].strip()
 
   m_mun = re.search(
       r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1000], re.IGNORECASE
   )
   if m_mun:
     cand_m = m_mun.group(1).strip()
-    partes_mun = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-    cand_m = partes_mun.strip()
-    if cand_m:
-      municipio_sede = cand_m.upper()
+    partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
+    if partes_m and partes_m[0].strip():
+      municipio_sede = partes_m[0].strip().upper()
 
   blocos = re.split(r"\n(?=(?:####\s*)?(?:Ato\b|Ato Antigo\b))", texto_completo)
   linhas_extraidas = []
@@ -170,22 +156,21 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if not m_ato:
       continue
 
-    ato_bruto = re.split(
+    partes_ato = re.split(
         r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE
-    ).strip()
-    modalidade_oficial = identificar_modalidade(ato_bruto)
-    if not modalidade_oficial:
+    )
+    ato_bruto = partes_ato[0].strip() if partes_ato else ""
+    modalidade = identificar_modalidade(ato_bruto)
+    if not modalidade:
       continue
 
     # Situação
     m_sit = re.search(r"Situa[çc][ãa]o\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
     situacao = "REGULAR"
     if m_sit:
-      sit_txt = m_sit.group(1).strip().upper()
-      if "VENCIDO" in sit_txt:
+      txt_sit = m_sit.group(1).strip().upper()
+      if "VENCIDO" in txt_sit:
         situacao = "VENCIDO"
-      elif "AUTORIZADO" in sit_txt or "REGULAR" in sit_txt:
-        situacao = "REGULAR"
 
     # Modelo de Documento
     m_mod = re.search(
@@ -195,13 +180,11 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
     if m_mod:
-      cand_mod = m_mod.group(1).strip()
       partes_mod = re.split(
-          r"Munic[íi]pio|Data|Nº", cand_mod, flags=re.IGNORECASE
+          r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE
       )
-      cand_mod = partes_mod.strip()
-      if cand_mod:
-        modelo_doc = cand_mod
+      if partes_mod and partes_mod[0].strip():
+        modelo_doc = partes_mod[0].strip()
 
     # Município do Curso
     m_mc = re.search(
@@ -209,11 +192,11 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     municipio_curso = municipio_sede
     if m_mc:
-      cand_mc = m_mc.group(1).strip()
-      partes_mc = re.split(r"Data|Nº|Validade", cand_mc, flags=re.IGNORECASE)
-      cand_mc = partes_mc.strip()
-      if len(cand_mc) > 2:
-        municipio_curso = cand_mc.upper()
+      partes_mc = re.split(
+          r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE
+      )
+      if partes_mc and len(partes_mc[0].strip()) > 2:
+        municipio_curso = partes_mc[0].strip().upper()
 
     # Nº Documento
     m_num = re.search(
@@ -262,29 +245,26 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     )
     pag_pub = m_pag.group(1).strip() if m_pag else ""
 
-    # Extração dos Cursos Técnicos
-    cursos_encontrados = []
+    # Cursos
+    cursos = []
     for linha in bloco.splitlines():
       l_norm = normalizar(linha)
       if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
-        cand_curso = re.sub(r"^[>\s]+", "", linha.strip())
+        cand_c = re.sub(r"^[>\s]+", "", linha.strip())
         if (
-            "TECNICO" in normalizar(cand_curso)
-            or "ESPECIALIZACAO" in normalizar(cand_curso)
+            "TECNICO" in normalizar(cand_c)
+            or "ESPECIALIZACAO" in normalizar(cand_c)
         ):
-          cursos_encontrados.append(cand_curso)
+          cursos.append(cand_c)
 
-    cursos_encontrados = list(dict.fromkeys(cursos_encontrados))
-    if not cursos_encontrados:
-      continue
-
-    for c_final in cursos_encontrados:
+    cursos = list(dict.fromkeys(cursos))
+    for c_final in cursos:
       linhas_extraidas.append({
           "Codigo_Instituicao": cod,
           "Nome_Instituicao": nome_instituicao,
           "Municipio_Curso": municipio_curso,
           "Curso": c_final,
-          "Ato_Regulatorio": modalidade_oficial,
+          "Ato_Regulatorio": modalidade,
           "Situacao": situacao,
           "Modelo_Documento": modelo_doc,
           "Numero_Documento": num_doc,
@@ -297,11 +277,11 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
   consolidados = {}
   for item in linhas_extraidas:
     chave = f"{normalizar(item['Municipio_Curso'])}_{normalizar(item['Curso'])}"
-    if chave not in consolidados:
+    if (
+        chave not in consolidados
+        or item["_dt_fim"] > consolidados[chave]["_dt_fim"]
+    ):
       consolidados[chave] = item
-    else:
-      if item["_dt_fim"] > consolidados[chave]["_dt_fim"]:
-        consolidados[chave] = item
 
   saida = list(consolidados.values())
   for s in saida:
@@ -311,7 +291,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# NAVEGAÇÃO E ACIONAMENTO NO GENEXUS
+# 3. NAVEGAÇÃO E ACIONAMENTO BLINDADO NO GENEXUS
 # ==============================================================================
 async def processar_escola(context, cod, session_http):
   url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
@@ -320,51 +300,60 @@ async def processar_escola(context, cod, session_http):
   page = await context.new_page()
 
   try:
-    await page.goto(url, timeout=35000)
-    await page.wait_for_load_state("domcontentloaded")
+    await page.goto(url, wait_until="networkidle", timeout=45000)
 
-    btn_atos = page.locator("input[name='BTATOSDAINSTITUICAO']")
-    await btn_atos.wait_for(state="attached", timeout=12000)
-
-    print("  👉 Abrindo aba de Atos da instituição...")
+    print("  👉 Acionando aba de Atos da instituição...")
+    # 1. Dispara o evento oficial GeneXus da aba de atos e clica no elemento
     await page.evaluate("""() => {
-            const b = document.querySelector("input[name='BTATOSDAINSTITUICAO']");
-            if (b) { b.click(); }
+            if (typeof gx !== 'undefined' && gx.evt) {
+                try { gx.evt.execEvt("E'BTATOSDAINSTITUICAO'.", this); } catch(e){}
+            }
+            const btn = document.querySelector("input[name='BTATOSDAINSTITUICAO']");
+            if (btn) btn.click();
         }""")
-    await asyncio.sleep(1.5)
 
-    btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
-    await btn_pdf.wait_for(state="attached", timeout=15000)
+    # Aguarda a resposta AJAX do GeneXus renderizar o WebComponent de Atos
+    await page.wait_for_timeout(3000)
 
-    print("  📄 Acionando IMPRIMIR PDF e capturando relatório...")
+    print("  📄 Localizando e acionando geração do relatório PDF...")
     conteudo_pdf_bytes = None
 
+    # Prepara captura tanto por download quanto por nova aba
+    nova_pagina_promise = context.wait_for_event("page", timeout=20000)
+    download_promise = page.wait_for_event("download", timeout=20000)
+
+    # Dispara a impressão via GeneXus diretamente
+    await page.evaluate("""() => {
+            if (typeof gx !== 'undefined' && gx.evt) {
+                try { gx.evt.setGridEvt(72, null); } catch(e){}
+                gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
+            }
+            const btnImprimir = document.querySelector("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']");
+            if (btnImprimir) btnImprimir.click();
+        }""")
+
+    # Checa se veio como download tradicional ou nova aba
     try:
-      async with page.expect_download(timeout=15000) as download_info:
-        await page.evaluate("""() => {
-                    if (typeof gx !== 'undefined' && gx.evt) {
-                        try { gx.evt.setGridEvt(72, null); } catch(e){}
-                        gx.evt.execEvt("W0056E'IMPRIMIRPDF'.", this);
-                    } else {
-                        const btn = document.querySelector("input[name*='BTNIMPRIMIR']");
-                        if (btn) btn.click();
-                    }
-                }""")
-      download = await download_info.value
-      caminho_temp = await download.path()
-      if caminho_temp and os.path.exists(caminho_temp):
-        with open(caminho_temp, "rb") as f:
+      download = await download_promise
+      caminho = await download.path()
+      if caminho and os.path.exists(caminho):
+        with open(caminho, "rb") as f:
           conteudo_pdf_bytes = f.read()
-        os.remove(caminho_temp)
-    except Exception as e_dl:
-      for p in context.pages:
-        if p != page and (
-            "pdf" in p.url.lower() or "report" in p.url.lower() or ".aspx" in p.url
-        ):
-          resp_pdf = await p.request.get(p.url)
-          conteudo_pdf_bytes = await resp_pdf.body()
-          await p.close()
-          break
+        os.remove(caminho)
+    except Exception:
+      pass
+
+    if not conteudo_pdf_bytes:
+      try:
+        nova_pagina = await nova_pagina_promise
+        await nova_pagina.wait_for_load_state("networkidle")
+        url_pdf = nova_pagina.url
+        print(f"  🔗 Relatório gerado em nova aba: {url_pdf}")
+        resp = await nova_pagina.request.get(url_pdf)
+        conteudo_pdf_bytes = await resp.body()
+        await nova_pagina.close()
+      except Exception:
+        pass
 
     await page.close()
 
@@ -420,7 +409,7 @@ async def processar_escola(context, cod, session_http):
               f" {texto_resp}"
           )
       else:
-        print("  ❌ Nenhum ato validado.")
+        print("  ❌ Nenhum ato técnico validado.")
     else:
       print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
 
