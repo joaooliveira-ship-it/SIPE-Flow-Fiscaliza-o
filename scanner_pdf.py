@@ -193,11 +193,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         cursos = []
         for linha in bloco.splitlines():
             l_norm = normalizar(linha)
-            # Trava para não confundir o cabeçalho do ato com o nome do curso
-            if "ATO REGULAT" in l_norm or "SITUACAO" in l_norm:
-                continue
             if "TECNICO" in l_norm or "ESPECIALIZA" in l_norm:
-                cand_c = re.sub(r"^[>\s]+", "", linha.strip())
+                # Remove os marcadores iniciais
+                cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
+                # Remove o prefixo "Ato Regulatório:" caso venha na mesma linha
+                cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
+                # Corta estritamente antes de "Situação:" para não levar a situação para a coluna do curso
+                partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
+                cand_c = partes_limpas[0].strip().strip("*").strip()
+
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
                     curso_final = partes_c[-1].strip()
