@@ -28,7 +28,7 @@ URL_PLANILHA = (
 )
 
 # 🎯 TESTE DE FOGO COM A INSTITUIÇÃO 96 (PELEGRINO CIPRIANI)
-codigos =
+codigos = [96]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
