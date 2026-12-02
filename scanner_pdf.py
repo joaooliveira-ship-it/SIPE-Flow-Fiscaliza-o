@@ -17,9 +17,19 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# 🎯 Instituição de teste blindada
-ID_INSTITUICAO_TESTE = 420
-codigos = [ID_INSTITUICAO_TESTE]
+# Leitura dos códigos do arquivo TXT
+nome_arquivo_txt = "CODIGOS SIPE.txt"
+codigos = []
+if os.path.exists(nome_arquivo_txt):
+    with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
+        for linha in f:
+            for n in re.findall(r"\b\d+\b", linha):
+                cod = int(n)
+                if cod not in codigos:
+                    codigos.append(cod)
+else:
+    ID_INSTITUICAO_TESTE = 96
+    codigos = [ID_INSTITUICAO_TESTE]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
 
@@ -253,11 +263,12 @@ with sync_playwright() as p:
         headless=True,
         args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
     )
-    page = browser.new_page(accept_downloads=True)
 
     for i, cod in enumerate(codigos, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
         print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...")
+
+        page = browser.new_page(accept_downloads=True)
 
         try:
             page.goto(url, timeout=35000)
@@ -272,20 +283,26 @@ with sync_playwright() as p:
             page.wait_for_timeout(6000)
 
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
-            btn_pdf.wait_for(state="attached", timeout=15000)
+            if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
+                print("  ℹ️ Instituição sem atos cadastrados/impressão. Pulando...")
+                continue
+
             print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
 
-            with page.expect_download(timeout=25000) as download_info:
-                btn_pdf.click()
-
-            download = download_info.value
-            caminho_pdf = download.path()
-
             conteudo_pdf_bytes = None
-            if caminho_pdf and os.path.exists(caminho_pdf):
-                with open(caminho_pdf, "rb") as f:
-                    conteudo_pdf_bytes = f.read()
-                os.remove(caminho_pdf)
+            try:
+                with page.expect_download(timeout=25000) as download_info:
+                    btn_pdf.first.click()
+
+                download = download_info.value
+                caminho_pdf = download.path()
+
+                if caminho_pdf and os.path.exists(caminho_pdf):
+                    with open(caminho_pdf, "rb") as f:
+                        conteudo_pdf_bytes = f.read()
+                    os.remove(caminho_pdf)
+            except Exception:
+                print("  ⚠️ Download não disparado pelo sistema da SEDUC.")
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
                 print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
@@ -304,6 +321,9 @@ with sync_playwright() as p:
 
         except Exception as e_geral:
             print(f"  ❌ Falha no processamento: {e_geral}")
+
+        finally:
+            page.close()
 
     browser.close()
 
