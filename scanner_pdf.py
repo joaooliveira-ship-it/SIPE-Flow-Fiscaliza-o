@@ -21,17 +21,33 @@ URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_
 nome_arquivo_txt = "CODIGOS SIPE.txt"
 codigos = []
 if os.path.exists(nome_arquivo_txt):
-    with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
-        for linha in f:
-            for n in re.findall(r"\b\d+\b", linha):
-                cod = int(n)
-                if cod not in codigos:
-                    codigos.append(cod)
+  with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
+    for linha in f:
+      for n in re.findall(r"\b\d+\b", linha):
+        cod = int(n)
+        if cod not in codigos:
+          codigos.append(cod)
 else:
-    ID_INSTITUICAO_TESTE = 96
-    codigos = [ID_INSTITUICAO_TESTE]
+  ID_INSTITUICAO_TESTE = 96
+  codigos = [ID_INSTITUICAO_TESTE]
 
-print(f"📖 {len(codigos)} instituições na fila de extração.\n")
+# ==============================================================================
+# 👇 CONTROLE DE LOTES (ESCOLHA 1, 2 OU 3 AQUI)
+# ==============================================================================
+LOTE = 1  # 👈 Quando terminar o 1, mude para 2. Depois para 3.
+
+if LOTE == 1:
+  codigos = codigos[0:1200]  # Pega do 1 ao 1.200
+elif LOTE == 2:
+  codigos = codigos[1200:2400]  # Pega do 1.201 ao 2.400
+elif LOTE == 3:
+  codigos = codigos[2400:]  # Pega do 2.401 até o 3.567
+
+print(
+    f"🚀 Rodando LOTE {LOTE}: {len(codigos)} instituições selecionadas para"
+    " extração.\n",
+    flush=True,
+)
 
 
 # ==============================================================================
