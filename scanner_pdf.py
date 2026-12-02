@@ -34,7 +34,7 @@ else:
 # ==============================================================================
 # 👇 CONTROLE DE LOTES (ESCOLHA 1, 2 OU 3 AQUI)
 # ==============================================================================
-LOTE = 1  # 👈 Quando terminar o 1, mude para 2. Depois para 3.
+LOTE = 2  # 👈 Quando terminar o 1, mude para 2. Depois para 3.
 
 if LOTE == 1:
   codigos = codigos[0:1200]  # Pega do 1 ao 1.200
