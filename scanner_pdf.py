@@ -247,7 +247,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO
+# 3. NAVEGAÇÃO E ACIONAMENTO COM FEEDBACK CLARO
 # ==============================================================================
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -261,37 +261,49 @@ with sync_playwright() as p:
         print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...", flush=True)
 
         try:
-            page.goto(url, timeout=35000)
+            page.goto(url, timeout=25000)
             page.wait_for_load_state("domcontentloaded")
-            time.sleep(2)
+            time.sleep(1)
 
             botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...", flush=True)
-            botao.click()
-            time.sleep(1.5)
-            botao.click()
-            page.wait_for_timeout(6000)
+            if not botao.is_visible():
+                print("  ⚠️ Nada encontrado para essa instituição (sem aba de atos).", flush=True)
+                continue
 
+            print("  👉 Abrindo aba de Atos da instituição...", flush=True)
+            botao.click()
+            time.sleep(1)
+            botao.click()
+            page.wait_for_timeout(3000)
+
+            # Verifica se o botão de imprimir existe e está visível
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
-            btn_pdf.wait_for(state="attached", timeout=15000)
-            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...", flush=True)
+            if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
+                print("  ⚠️ Nada encontrado para essa instituição (sem atos cadastrados para impressão).", flush=True)
+                continue
 
-            with page.expect_download(timeout=25000) as download_info:
-                btn_pdf.click()
-
-            download = download_info.value
-            caminho_pdf = download.path()
+            print("  📄 Clicando em IMPRIMIR PDF...", flush=True)
 
             conteudo_pdf_bytes = None
-            if caminho_pdf and os.path.exists(caminho_pdf):
-                with open(caminho_pdf, "rb") as f:
-                    conteudo_pdf_bytes = f.read()
-                os.remove(caminho_pdf)
+            try:
+                with page.expect_download(timeout=6000) as download_info:
+                    btn_pdf.first.click()
+
+                download = download_info.value
+                caminho_pdf = download.path()
+
+                if caminho_pdf and os.path.exists(caminho_pdf):
+                    with open(caminho_pdf, "rb") as f:
+                        conteudo_pdf_bytes = f.read()
+                    os.remove(caminho_pdf)
+            except Exception:
+                # O sistema abriu a tela mas não disparou o download (escola sem relatório gerado)
+                pass
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
                 print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!", flush=True)
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-                print(f"  🔍 Atos consolidados e validados: {len(atos)}", flush=True)
+                print(f"  🔍 Atos técnicos encontrados: {len(atos)}", flush=True)
 
                 if atos:
                     print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...", flush=True)
@@ -299,9 +311,9 @@ with sync_playwright() as p:
                     resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
                     print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}", flush=True)
                 else:
-                    print("  ❌ Nenhum ato técnico atendeu aos filtros.", flush=True)
+                    print("  ⚠️ Nada encontrado para essa instituição (não possui cursos técnicos).", flush=True)
             else:
-                print("  ❌ Falha: Os bytes do PDF não foram recebidos.", flush=True)
+                print("  ⚠️ Nada encontrado para essa instituição (relatório PDF vazio ou inexistente).", flush=True)
 
         except Exception as e_geral:
             print(f"  ❌ Falha no processamento: {e_geral}", flush=True)
