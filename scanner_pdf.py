@@ -18,7 +18,7 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # 🎯 Instituição de teste blindada
-ID_INSTITUICAO_TESTE = 96
+ID_INSTITUICAO_TESTE = 143
 codigos = [ID_INSTITUICAO_TESTE]
 
 print(f"📖 {len(codigos)} instituições na fila de extração.\n")
