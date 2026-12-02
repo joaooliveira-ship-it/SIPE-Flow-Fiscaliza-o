@@ -115,15 +115,15 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes[0].strip()) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
+        if partes and len(partes.strip()) > 3:
+            nome_instituicao = re.sub(r"\s+", " ", partes.strip()).strip(" -–:")
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m[0].strip():
-            municipio_sede = partes_m[0].strip().upper()
+        if partes_m and partes_m.strip():
+            municipio_sede = partes_m.strip().upper()
 
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
     linhas_extraidas = []
@@ -134,7 +134,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato[0].strip() if partes_ato else ""
+        ato_bruto = partes_ato.strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -143,22 +143,22 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit[0].strip():
-                situacao = partes_sit[0].strip().strip("*").strip()
+            if partes_sit and partes_sit.strip():
+                situacao = partes_sit.strip().strip("*").strip()
 
         m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod[0].strip():
-                modelo_doc = partes_mod[0].strip()
+            if partes_mod and partes_mod.strip():
+                modelo_doc = partes_mod.strip()
 
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc[0].strip()) > 2:
-                municipio_curso = partes_mc[0].strip().upper()
+            if partes_mc and len(partes_mc.strip()) > 2:
+                municipio_curso = partes_mc.strip().upper()
 
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
         num_doc = m_num.group(1).strip() if m_num else "S/N"
@@ -201,7 +201,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas[0].strip().strip("*").strip()
+                cand_c = partes_limpas.strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -247,7 +247,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO COM FEEDBACK CLARO
+# 3. NAVEGAÇÃO E ACIONAMENTO (ORIGINAL DO SCANNER 02-12-2026.TXT)
 # ==============================================================================
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -261,49 +261,37 @@ with sync_playwright() as p:
         print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...", flush=True)
 
         try:
-            page.goto(url, timeout=25000)
+            page.goto(url, timeout=35000)
             page.wait_for_load_state("domcontentloaded")
-            time.sleep(1)
+            time.sleep(2)
 
             botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            if not botao.is_visible():
-                print("  ⚠️ Nada encontrado para essa instituição (sem aba de atos).", flush=True)
-                continue
-
-            print("  👉 Abrindo aba de Atos da instituição...", flush=True)
+            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...", flush=True)
             botao.click()
-            time.sleep(1)
+            time.sleep(1.5)
             botao.click()
-            page.wait_for_timeout(3000)
+            page.wait_for_timeout(6000)
 
-            # Verifica se o botão de imprimir existe e está visível
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
-            if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
-                print("  ⚠️ Nada encontrado para essa instituição (sem atos cadastrados para impressão).", flush=True)
-                continue
+            btn_pdf.wait_for(state="attached", timeout=15000)
+            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...", flush=True)
 
-            print("  📄 Clicando em IMPRIMIR PDF...", flush=True)
+            with page.expect_download(timeout=25000) as download_info:
+                btn_pdf.click()
+
+            download = download_info.value
+            caminho_pdf = download.path()
 
             conteudo_pdf_bytes = None
-            try:
-                with page.expect_download(timeout=6000) as download_info:
-                    btn_pdf.first.click()
-
-                download = download_info.value
-                caminho_pdf = download.path()
-
-                if caminho_pdf and os.path.exists(caminho_pdf):
-                    with open(caminho_pdf, "rb") as f:
-                        conteudo_pdf_bytes = f.read()
-                    os.remove(caminho_pdf)
-            except Exception:
-                # O sistema abriu a tela mas não disparou o download (escola sem relatório gerado)
-                pass
+            if caminho_pdf and os.path.exists(caminho_pdf):
+                with open(caminho_pdf, "rb") as f:
+                    conteudo_pdf_bytes = f.read()
+                os.remove(caminho_pdf)
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
                 print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!", flush=True)
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
-                print(f"  🔍 Atos técnicos encontrados: {len(atos)}", flush=True)
+                print(f"  🔍 Atos consolidados e validados: {len(atos)}", flush=True)
 
                 if atos:
                     print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...", flush=True)
@@ -311,9 +299,9 @@ with sync_playwright() as p:
                     resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
                     print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}", flush=True)
                 else:
-                    print("  ⚠️ Nada encontrado para essa instituição (não possui cursos técnicos).", flush=True)
+                    print("  ❌ Nenhum ato técnico atendeu aos filtros.", flush=True)
             else:
-                print("  ⚠️ Nada encontrado para essa instituição (relatório PDF vazio ou inexistente).", flush=True)
+                print("  ❌ Falha: Os bytes do PDF não foram recebidos.", flush=True)
 
         except Exception as e_geral:
             print(f"  ❌ Falha no processamento: {e_geral}", flush=True)
