@@ -111,19 +111,21 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
+    # Captura correta do Nome da Instituição
     m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^\n\r]+)", texto_completo, re.IGNORECASE)
     if m_inst:
         cand = m_inst.group(1).strip()
         partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes.strip()) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", partes.strip()).strip(" -–:")
+        if partes and len(partes[0].strip()) > 3:
+            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
 
+    # Captura correta do Município Sede
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
         partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m.strip():
-            municipio_sede = partes_m.strip().upper()
+        if partes_m and partes_m[0].strip():
+            municipio_sede = partes_m[0].strip().upper()
 
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
     linhas_extraidas = []
@@ -134,7 +136,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato.strip() if partes_ato else ""
+        ato_bruto = partes_ato[0].strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
@@ -143,22 +145,22 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit.strip():
-                situacao = partes_sit.strip().strip("*").strip()
+            if partes_sit and partes_sit[0].strip():
+                situacao = partes_sit[0].strip().strip("*").strip()
 
         m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod.strip():
-                modelo_doc = partes_mod.strip()
+            if partes_mod and partes_mod[0].strip():
+                modelo_doc = partes_mod[0].strip()
 
         m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc.strip()) > 2:
-                municipio_curso = partes_mc.strip().upper()
+            if partes_mc and len(partes_mc[0].strip()) > 2:
+                municipio_curso = partes_mc[0].strip().upper()
 
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
         num_doc = m_num.group(1).strip() if m_num else "S/N"
@@ -201,7 +203,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas.strip().strip("*").strip()
+                cand_c = partes_limpas[0].strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -247,7 +249,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO (ORIGINAL DO SCANNER 02-12-2026.TXT)
+# 3. NAVEGAÇÃO E ACIONAMENTO (ORIGINAL COM SEUS TIMEOUTS DE 25s)
 # ==============================================================================
 with sync_playwright() as p:
     browser = p.chromium.launch(
