@@ -106,19 +106,48 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
         texto_completo = "\n".join(paginas)
     except Exception as e:
-        print(f"  ❌ Erro ao ler PDF: {e}")
+        print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
         return []
 
+ # 👇👇👇 COLE O BLOCO NOVO AQUI (DO 'nome_instituicao' ATÉ O 'print'): 👇👇👇
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    # 🎯 Captura em bloco oficial direto do PDF sem travar nos 47 caracteres
-    m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*(.*?)(?=\s+Munic[íi]pio|\s+CNPJ|\s+Tipo\s+de\s+Ensino|\s+Data)", texto_completo, re.IGNORECASE | re.DOTALL)
-    if m_inst and m_inst.group(1):
-        nome_bruto = m_inst.group(1)
+    linhas_pdf = texto_completo.splitlines()
+    idx_inst = None
+    for i, l in enumerate(linhas_pdf):
+        if re.search(r"Institui[çc][ãa]o\s*:", l, re.IGNORECASE):
+            idx_inst = i
+            break
+
+    if idx_inst is not None:
+        l1 = linhas_pdf[idx_inst]
+        cand1 = re.sub(r"^.*?Institui[çc][ãa]o\s*:\s*", "", l1, flags=re.IGNORECASE)
+        cand1 = re.split(r"Munic[íi]pio|CNPJ|Tipo\s+de\s+Ensino|Data", cand1, flags=re.IGNORECASE)[0].strip()
+
+        cand2 = ""
+        if idx_inst + 1 < len(linhas_pdf):
+            l2 = linhas_pdf[idx_inst + 1]
+            if not re.search(r"^\s*(?:Ato\s*Regulat[óo]rio|Curso|Situa[çc][ãa]o|Modelo|Tipo|Data)\s*:", l2, re.IGNORECASE):
+                partes_l2 = re.split(r"CNPJ|Munic[íi]pio|Tipo\s+de\s+Ensino|Data", l2, flags=re.IGNORECASE)
+                cand2 = partes_l2[0].strip()
+
+        if cand2:
+            if cand1.endswith("PROFISSIONA") and cand2.startswith("L"):
+                nome_bruto = cand1 + cand2
+            elif len(cand1) == 47 and not cand1.endswith(" ") and not cand2.startswith(" "):
+                nome_bruto = cand1 + cand2
+            else:
+                nome_bruto = f"{cand1} {cand2}"
+        else:
+            nome_bruto = cand1
+
         nome_limpo = re.sub(r"\s+", " ", nome_bruto).strip(" -–:")
         if len(nome_limpo) > 3:
             nome_instituicao = nome_limpo
+
+    print(f"  🏛️ Nome Oficial Extraído do PDF: {nome_instituicao}", flush=True)
+    # 👆👆👆 FIM DO BLOCO NOVO 👆👆👆
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
