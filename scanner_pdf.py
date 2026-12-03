@@ -111,18 +111,39 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    # 1. Pega exclusivamente a linha do campo "Instituição:"
-    m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^;\n\r]+)", texto_completo, re.IGNORECASE)
-    if m_inst:
-        cand = m_inst.group(1).strip()
-        
-        # 2. Corta na hora se encontrar Mantenedora, Município ou CNPJ
-        partes = re.split(r"Mantenedora|Munic[íi]pio|CNPJ|Tipo\s+de\s+Ensino|Data", cand, flags=re.IGNORECASE)
-        nome_bruto = partes[0].strip()
+    linhas_pdf = texto_completo.splitlines()
+    idx_inst = None
+    for i, l in enumerate(linhas_pdf):
+        if re.search(r"Institui[çc][ãa]o\s*:", l, re.IGNORECASE):
+            idx_inst = i
+            break
 
-        # 3. Completa apenas a letra 'L' se o banco do SIGEDUCA tiver cortado no limite
-        if nome_bruto.upper().endswith("PROFISSIONA"):
-            nome_bruto = nome_bruto + "L"
+    if idx_inst is not None:
+        # 1. Pega o pedaço da Linha 1 (antes de Município ou CNPJ)
+        l1 = linhas_pdf[idx_inst]
+        cand1 = re.sub(r"^.*?Institui[çc][ãa]o\s*:\s*", "", l1, flags=re.IGNORECASE)
+        cand1 = re.split(r"Munic[íi]pio|CNPJ|Tipo\s+de\s+Ensino|Data|Mantenedora", cand1, flags=re.IGNORECASE)[0].strip()
+
+        # 2. Verifica se a Linha 2 é continuação (E NÃO A MANTENEDORA)
+        cand2 = ""
+        if idx_inst + 1 < len(linhas_pdf):
+            l2 = linhas_pdf[idx_inst + 1]
+            # Se a linha 2 começar com Mantenedora ou outro campo, NÃO pega!
+            if not re.search(r"^\s*(?:Mantenedora|Ato\s*Regulat[óo]rio|Curso|Situa[çc][ãa]o|Modelo|Tipo|Data)\s*:", l2, re.IGNORECASE):
+                # Pega apenas a coluna esquerda da linha 2, antes do CNPJ ou Município
+                partes_l2 = re.split(r"CNPJ|Munic[íi]pio|Tipo\s+de\s+Ensino|Data|Mantenedora", l2, flags=re.IGNORECASE)
+                cand2 = partes_l2[0].strip()
+
+        # 3. Recomposição inteligente:
+        if cand2:
+            if cand1.endswith("PROFISSIONA") and (cand2.startswith("L ") or cand2 == "L"):
+                nome_bruto = cand1 + cand2
+            else:
+                nome_bruto = f"{cand1} {cand2}"
+        else:
+            if cand1.endswith("PROFISSIONA"):
+                cand1 = cand1 + "L"
+            nome_bruto = cand1
 
         nome_limpo = re.sub(r"\s+", " ", nome_bruto).strip(" -–:")
         if len(nome_limpo) > 3:
