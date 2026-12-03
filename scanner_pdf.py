@@ -301,7 +301,7 @@ with sync_playwright() as p:
                               flags=re.IGNORECASE,
                           )
                           c_limpo = (
-                              partes_limpas.strip() if partes_limpas else ""
+                              partes_limpas[0].strip() if partes_limpas else ""
                           )
                           if (
                               c_limpo
