@@ -110,18 +110,19 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         return []
 
  # 👇👇👇 COLE O BLOCO NOVO AQUI (DO 'nome_instituicao' ATÉ O 'print'): 👇👇👇
-    nome_instituicao = f"Instituição Cód. {cod}"
+   nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    # 1. Busca cirúrgica do campo Instituição isolado
+    # 1. Pega exclusivamente a linha do campo "Instituição:"
     m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^;\n\r]+)", texto_completo, re.IGNORECASE)
     if m_inst:
         cand = m_inst.group(1).strip()
-        # Corta IMEDIATAMENTE se encontrar Município, CNPJ ou Mantenedora
-        partes = re.split(r"Munic[íi]pio|CNPJ|Mantenedora|Tipo\s+de\s+Ensino|Data", cand, flags=re.IGNORECASE)
+        
+        # 2. Corta na hora se encontrar Mantenedora, Município ou CNPJ
+        partes = re.split(r"Mantenedora|Munic[íi]pio|CNPJ|Tipo\s+de\s+Ensino|Data", cand, flags=re.IGNORECASE)
         nome_bruto = partes[0].strip()
 
-        # Ajuste específico apenas se o SIGEDUCA comeu a letra 'L' no final de PROFISSIONA
+        # 3. Completa apenas a letra 'L' se o banco do SIGEDUCA tiver cortado no limite
         if nome_bruto.upper().endswith("PROFISSIONA"):
             nome_bruto = nome_bruto + "L"
 
@@ -129,8 +130,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         if len(nome_limpo) > 3:
             nome_instituicao = nome_limpo
 
-    # Prova limpa no terminal
-    print(f"  🏛️ Instituição: {nome_instituicao}", flush=True)
+    print(f"  🏛️ Instituição Oficial: {nome_instituicao}", flush=True)
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
