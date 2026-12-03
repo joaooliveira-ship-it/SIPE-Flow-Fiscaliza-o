@@ -293,11 +293,23 @@ with sync_playwright() as p:
                             if idx + off < len(linhas_geral):
                                 cands.append(linhas_geral[idx + off].strip())
                         for c in cands:
-                            c_limpo = re.sub(r'^\d+\s*[-–]?\s*', '', c).strip()
-                            c_limpo = re.split(r'MUNIC[ÍI]PIO|CNPJ|MANTENEDORA', c_limpo, flags=re.IGNORECASE)[0].strip()
-                            if c_limpo and not c_limpo.isdigit() and len(c_limpo) > 3:
-                                nome_instituicao_web = c_limpo
-                                break
+                          c_limpo = re.sub(r"^\d+\s*[-–]?\s*", "", c).strip()
+                          # ✅ Exige os dois pontos para ser o rótulo do formulário (Mantenedora:)
+                          partes_limpas = re.split(
+                              r"MUNIC[ÍI]PIO|CNPJ|MANTENEDORA\s*:",
+                              c_limpo,
+                              flags=re.IGNORECASE,
+                          )
+                          c_limpo = (
+                              partes_limpas.strip() if partes_limpas else ""
+                          )
+                          if (
+                              c_limpo
+                              and not c_limpo.isdigit()
+                              and len(c_limpo) > 3
+                          ):
+                            nome_instituicao_web = c_limpo
+                            break
                         if nome_instituicao_web:
                             break
             except Exception as e_web:
