@@ -281,32 +281,48 @@ with sync_playwright() as p:
             # 🏛️ CAPTURA EXATA DO NOME DA INSTITUIÇÃO NA PÁGINA (SEM CORTES)
             nome_instituicao_web = ""
             try:
-                soup = BeautifulSoup(page.content(), "html.parser")
-                linhas_tela = [l.strip() for l in soup.get_text(separator="\n").splitlines() if l.strip()]
-                for idx, linha in enumerate(linhas_tela):
-                    if "INSTITUIÇÃO:" in linha.upper() or "UNIDADE ESCOLAR:" in linha.upper():
-                        # Pega o que está após os dois pontos
-                        partes = re.split(r":", linha, maxsplit=1)
-                        candidato = partes[-1].strip() if len(partes) > 1 else ""
-                        
-                        # Se estiver na linha imediatamente de baixo
-                        if not candidato and idx + 1 < len(linhas_tela):
-                            candidato = linhas_tela[idx + 1].strip()
-                            
-                        # Limpa prefixos de números e remove Mantenedora/CNPJ
-                        candidato = re.sub(r"^\d+\s*[-–]?\s*", "", candidato).strip()
-                        candidato = re.split(r"MANTENEDORA|CNPJ|MUNIC[ÍI]PIO|TIPO", candidato, flags=re.IGNORECASE).strip()
-                        
-                        if len(candidato) > 3 and not candidato.isdigit():
-                            nome_instituicao_web = re.sub(r"\s+", " ", candidato).strip(" -–:")
-                            break
+              soup = BeautifulSoup(page.content(), "html.parser")
+              linhas_tela = [
+                  l.strip()
+                  for l in soup.get_text(separator="\n").splitlines()
+                  if l.strip()
+              ]
+              for idx, linha in enumerate(linhas_tela):
+                if (
+                    "INSTITUIÇÃO:" in linha.upper()
+                    or "UNIDADE ESCOLAR:" in linha.upper()
+                ):
+                  partes = re.split(r":", linha, maxsplit=1)
+                  candidato = partes[-1].strip() if len(partes) > 1 else ""
+
+                  if not candidato and idx + 1 < len(linhas_tela):
+                    candidato = linhas_tela[idx + 1].strip()
+
+                  candidato = re.sub(r"^\d+\s*[-–]?\s*", "", candidato).strip()
+
+                  # 🎯 AQUI: pega o elemento [0] antes do .strip()
+                  partes_limpas = re.split(
+                      r"MANTENEDORA|CNPJ|MUNIC[ÍI]PIO|TIPO",
+                      candidato,
+                      flags=re.IGNORECASE,
+                  )
+                  candidato = partes_limpas[0].strip()
+
+                  if len(candidato) > 3 and not candidato.isdigit():
+                    nome_instituicao_web = re.sub(
+                        r"\s+", " ", candidato
+                    ).strip(" -–:")
+                    break
             except Exception as e_web:
-                print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}")
+              print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}")
 
             if not nome_instituicao_web:
-                nome_instituicao_web = f"Instituição Cód. {cod}"
+              nome_instituicao_web = f"Instituição Cód. {cod}"
 
-            print(f"  🏛️ Nome Oficial Extraído da Página: {nome_instituicao_web}", flush=True)
+            print(
+                f"  🏛️ Nome Oficial Extraído da Página: {nome_instituicao_web}",
+                flush=True,
+            )
 
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
             if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
