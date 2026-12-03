@@ -109,7 +109,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
         print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
         return []
 
-    # Nome 100% oficial vindo da página HTML (imune ao corte do PDF)
+    # Nome 100% oficial vindo da página HTML (modelo A25.txt)
     nome_instituicao = nome_instituicao_web if (nome_instituicao_web and len(nome_instituicao_web) > 3) else f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
@@ -241,7 +241,8 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave]:
+        # 🎯 CORREÇÃO DO ERRO: Compara data com a data [0] da tupla
+        elif data_item > consolidados[chave][0]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -278,40 +279,26 @@ with sync_playwright() as p:
             botao.click()
             page.wait_for_timeout(6000)
 
-            # 🏛️ CAPTURA EXATA DO NOME DA INSTITUIÇÃO NA PÁGINA (SEM CORTES)
+            # 🏛️ CAPTURA DO NOME DA INSTITUIÇÃO BASEADA EXATAMENTE NO MODELO A25.txt
             nome_instituicao_web = ""
             try:
-                soup = BeautifulSoup(page.content(), "html.parser")
-                linhas_tela = [
-                    l.strip()
-                    for l in soup.get_text(separator="\n").splitlines()
-                    if l.strip()
-                ]
-                for idx, linha in enumerate(linhas_tela):
-                    if (
-                        "INSTITUIÇÃO:" in linha.upper()
-                        or "UNIDADE ESCOLAR:" in linha.upper()
-                    ):
-                        partes = re.split(r":", linha, maxsplit=1)
-                        candidato = partes[-1].strip() if len(partes) > 1 else ""
-
-                        if not candidato and idx + 1 < len(linhas_tela):
-                            candidato = linhas_tela[idx + 1].strip()
-
-                        candidato = re.sub(r"^\d+\s*[-–]?\s*", "", candidato).strip()
-
-                        # Pega o elemento [0] antes do .strip()
-                        partes_limpas = re.split(
-                            r"MANTENEDORA|CNPJ|MUNIC[ÍI]PIO|TIPO",
-                            candidato,
-                            flags=re.IGNORECASE,
-                        )
-                        candidato = partes_limpas[0].strip()
-
-                        if len(candidato) > 3 and not candidato.isdigit():
-                            nome_instituicao_web = re.sub(
-                                r"\s+", " ", candidato
-                            ).strip(" -–:")
+                soup_inicial = BeautifulSoup(page.content(), 'html.parser')
+                linhas_geral = [linha.strip() for linha in soup_inicial.get_text(separator=' \n ').splitlines() if linha.strip()]
+                for idx, l in enumerate(linhas_geral):
+                    if "UNIDADE ESCOLAR" in l.upper() or "IDENTIFICAÇÃO DA MANTIDA" in l.upper() or "INSTITUIÇÃO:" in l.upper():
+                        cands = []
+                        if ":" in l:
+                            cands.append(l.split(":", 1)[-1].strip())
+                        for off in [1, 2]:
+                            if idx + off < len(linhas_geral):
+                                cands.append(linhas_geral[idx + off].strip())
+                        for c in cands:
+                            c_limpo = re.sub(r'^\d+\s*[-–]?\s*', '', c).strip()
+                            c_limpo = re.split(r'MUNIC[ÍI]PIO|CNPJ|MANTENEDORA', c_limpo, flags=re.IGNORECASE)[0].strip()
+                            if c_limpo and not c_limpo.isdigit() and len(c_limpo) > 3:
+                                nome_instituicao_web = c_limpo
+                                break
+                        if nome_instituicao_web:
                             break
             except Exception as e_web:
                 print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}")
