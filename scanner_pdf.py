@@ -18,7 +18,7 @@ def normalizar(txt):
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
 # Leitura dos códigos do arquivo TXT
-nome_arquivo_txt = "CODIGOS SIPE.txt"
+nome_arquivo_txt = "CÓDIGOS QUE IMPORTAM.txt"
 codigos = []
 if os.path.exists(nome_arquivo_txt):
   with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
@@ -124,13 +124,13 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
     nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    # Captura correta do Nome da Instituição (sem cortar a palavra Mantenedora)
-    m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*([^\n\r]+)", texto_completo, re.IGNORECASE)
-    if m_inst:
-        cand = m_inst.group(1).strip()
-        partes = re.split(r"Munic[íi]pio|CNPJ", cand, flags=re.IGNORECASE)
-        if partes and len(partes[0].strip()) > 3:
-            nome_instituicao = re.sub(r"\s+", " ", partes[0].strip()).strip(" -–:")
+    # 🎯 Captura em bloco oficial direto do PDF sem travar nos 47 caracteres
+    m_inst = re.search(r"Institui[çc][ãa]o\s*:\s*(.*?)(?=\s+Munic[íi]pio|\s+CNPJ|\s+Tipo\s+de\s+Ensino|\s+Data)", texto_completo, re.IGNORECASE | re.DOTALL)
+    if m_inst and m_inst.group(1):
+        nome_bruto = m_inst.group(1)
+        nome_limpo = re.sub(r"\s+", " ", nome_bruto).strip(" -–:")
+        if len(nome_limpo) > 3:
+            nome_instituicao = nome_limpo
 
     m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
