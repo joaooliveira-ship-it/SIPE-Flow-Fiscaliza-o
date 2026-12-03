@@ -4,6 +4,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime
+from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 from pypdf import PdfReader
 import requests
@@ -97,9 +98,9 @@ def identificar_modalidade(ato_bruto):
 
 
 # ==============================================================================
-# 2. PARSER DAS 29 PÁGINAS COM CONSOLIDAÇÃO DO MAIS RECENTE POR (MUNICÍPIO + CURSO)
+# 2. PARSER DO RELATÓRIO PDF COM O NOME EXATO CAPTURADO DA PÁGINA
 # ==============================================================================
-def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
+def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
     try:
         reader = PdfReader(io.BytesIO(conteudo_pdf_bytes))
         paginas = [p.extract_text(extraction_mode="layout") or p.extract_text() or "" for p in reader.pages]
@@ -108,94 +109,55 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
         return []
 
-    nome_instituicao = f"Instituição Cód. {cod}"
+    # Nome 100% oficial vindo da página HTML (imune ao corte do PDF)
+    nome_instituicao = nome_instituicao_web if (nome_instituicao_web and len(nome_instituicao_web) > 3) else f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
-    linhas_pdf = texto_completo.splitlines()
-    idx_inst = None
-    for i, l in enumerate(linhas_pdf):
-        if re.search(r"Institui[çc][ãa]o\s*:", l, re.IGNORECASE):
-            idx_inst = i
-            break
-
-    if idx_inst is not None:
-        # 1. Pega o pedaço da Linha 1 (antes de Município ou CNPJ)
-        l1 = linhas_pdf[idx_inst]
-        cand1 = re.sub(r"^.*?Institui[çc][ãa]o\s*:\s*", "", l1, flags=re.IGNORECASE)
-        cand1 = re.split(r"Munic[íi]pio|CNPJ|Tipo\s+de\s+Ensino|Data|Mantenedora", cand1, flags=re.IGNORECASE)[0].strip()
-
-        # 2. Verifica se a Linha 2 é continuação (E NÃO A MANTENEDORA)
-        cand2 = ""
-        if idx_inst + 1 < len(linhas_pdf):
-            l2 = linhas_pdf[idx_inst + 1]
-            # Se a linha 2 começar com Mantenedora ou outro campo, NÃO pega!
-            if not re.search(r"^\s*(?:Mantenedora|Ato\s*Regulat[óo]rio|Curso|Situa[çc][ãa]o|Modelo|Tipo|Data)\s*:", l2, re.IGNORECASE):
-                # Pega apenas a coluna esquerda da linha 2, antes do CNPJ ou Município
-                partes_l2 = re.split(r"CNPJ|Munic[íi]pio|Tipo\s+de\s+Ensino|Data|Mantenedora", l2, flags=re.IGNORECASE)
-                cand2 = partes_l2[0].strip()
-
-        # 3. Recomposição inteligente:
-        if cand2:
-            if cand1.endswith("PROFISSIONA") and (cand2.startswith("L ") or cand2 == "L"):
-                nome_bruto = cand1 + cand2
-            else:
-                nome_bruto = f"{cand1} {cand2}"
-        else:
-            if cand1.endswith("PROFISSIONA"):
-                cand1 = cand1 + "L"
-            nome_bruto = cand1
-
-        nome_limpo = re.sub(r"\s+", " ", nome_bruto).strip(" -–:")
-        if len(nome_limpo) > 3:
-            nome_instituicao = nome_limpo
-
-    print(f"  🏛️ Instituição Oficial: {nome_instituicao}", flush=True)
-
-    m_mun = re.search(r"Munic[íi]pio\s*:\s*([^\n\r]+)", texto_completo[:1500], re.IGNORECASE)
+    m_mun = re.search(r"Munic[íi]pio\s*:\s*([^;\n\r]+)", texto_completo[:1500], re.IGNORECASE)
     if m_mun:
         cand_m = m_mun.group(1).strip()
-        partes_m = re.split(r"CNPJ|Tipo|Data", cand_m, flags=re.IGNORECASE)
-        if partes_m and partes_m[0].strip():
-            municipio_sede = partes_m[0].strip().upper()
+        partes_m = re.split(r"CNPJ|Tipo|Data|Mantenedora", cand_m, flags=re.IGNORECASE)
+        if partes_m and partes_m.strip():
+            municipio_sede = partes_m.strip().upper()
 
     # Fatiamento onde cada ato regulatório começa
     blocos = re.split(r"(?=Ato\s*Regulat[óo]rio\s*:)", texto_completo, flags=re.IGNORECASE)
     linhas_extraidas = []
 
     for bloco in blocos:
-        m_ato = re.search(r"Ato\s*Regulat[óo]rio\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
+        m_ato = re.search(r"Ato\s*Regulat[óo]rio\s*:\s*([^;\n\r]+)", bloco, re.IGNORECASE)
         if not m_ato:
             continue
 
         partes_ato = re.split(r"Situa[çc][ãa]o", m_ato.group(1).strip(), flags=re.IGNORECASE)
-        ato_bruto = partes_ato[0].strip() if partes_ato else ""
+        ato_bruto = partes_ato.strip() if partes_ato else ""
         modalidade = identificar_modalidade(ato_bruto)
         if not modalidade:
             continue
 
-        # Situação (captura o texto cru exatamente como está após Situação:)
-        m_sit = re.search(r"Situa[çc][ãa]o\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
+        # Situação
+        m_sit = re.search(r"Situa[çc][ãa]o\s*:\s*([^;\n\r]+)", bloco, re.IGNORECASE)
         situacao = ""
         if m_sit:
             partes_sit = re.split(r"Modelo|Tipo|Data|N[º°\.]", m_sit.group(1).strip(), flags=re.IGNORECASE)
-            if partes_sit and partes_sit[0].strip():
-                situacao = partes_sit[0].strip().strip("*").strip()
+            if partes_sit and partes_sit.strip():
+                situacao = partes_sit.strip().strip("*").strip()
 
         # Modelo de Documento
-        m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
+        m_mod = re.search(r"(?:Modelo|Tipo)\s*de\s*Documento\s*:\s*([^;\n\r]+)", bloco, re.IGNORECASE)
         modelo_doc = "ATO DE AUTORIZAÇÃO DE CURSO"
         if m_mod:
             partes_mod = re.split(r"Munic[íi]pio|Data|Nº", m_mod.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mod and partes_mod[0].strip():
-                modelo_doc = partes_mod[0].strip()
+            if partes_mod and partes_mod.strip():
+                modelo_doc = partes_mod.strip()
 
         # Município do Curso
-        m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^\n\r]+)", bloco, re.IGNORECASE)
+        m_mc = re.search(r"Munic[íi]pio do Curso\s*:\s*([^;\n\r]+)", bloco, re.IGNORECASE)
         municipio_curso = municipio_sede
         if m_mc:
             partes_mc = re.split(r"Data|Nº|Validade", m_mc.group(1).strip(), flags=re.IGNORECASE)
-            if partes_mc and len(partes_mc[0].strip()) > 2:
-                municipio_curso = partes_mc[0].strip().upper()
+            if partes_mc and len(partes_mc.strip()) > 2:
+                municipio_curso = partes_mc.strip().upper()
 
         # Nº Documento
         m_num = re.search(r"N[º°\.]?\s*Documento\s*:\s*([0-9\/\-\.A-Za-z]+)", bloco, re.IGNORECASE)
@@ -206,7 +168,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         data_pub = m_pub.group(1).strip() if m_pub else ""
 
         # Validade e data de referência
-        m_val = re.search(r"Validade\s*:\s*(\d{2}/\d{2}/\d{4})\s*(?:[àaA-Z\s]+)?\s*(\d{2}/\d{2}/\d{4})?", bloco, re.IGNORECASE)
+        m_val = re.search(r"Validade\s*:\s*(\\d{2}/\\d{2}/\\d{4})\\s*(?:[àaA-Z\\s]+)?\\s*(\\d{2}/\\d{2}/\\d{4})?", bloco, re.IGNORECASE)
         validade = "Não especificada"
         dt_fim_ref = datetime(1900, 1, 1)
 
@@ -243,7 +205,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 cand_c = re.sub(r"^[>\s\*]+", "", linha.strip()).strip()
                 cand_c = re.sub(r"^Ato\s*Regulat[óo]rio\s*:\s*", "", cand_c, flags=re.IGNORECASE).strip()
                 partes_limpas = re.split(r"Situa[çc][ãa]o\s*:", cand_c, flags=re.IGNORECASE)
-                cand_c = partes_limpas[0].strip().strip("*").strip()
+                cand_c = partes_limpas.strip().strip("*").strip()
 
                 if "TECNICO" in normalizar(cand_c) or "ESPECIALIZACAO" in normalizar(cand_c):
                     partes_c = re.split(r">", cand_c)
@@ -268,8 +230,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
                 "_dt_fim": dt_fim_ref
             })
 
-    # 3. Consolidação: ato com a DATA DE PUBLICAÇÃO mais recente
-    #    para cada combinação de MUNICÍPIO + CURSO.
+    # Consolidação: ato mais recente por (MUNICÍPIO + CURSO)
     consolidados = {}
     for item in linhas_extraidas:
         chave = (normalizar(item["Municipio_Curso"]), normalizar(item["Curso"]))
@@ -280,7 +241,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
 
         if chave not in consolidados:
             consolidados[chave] = (data_item, item)
-        elif data_item > consolidados[chave][0]:
+        elif data_item > consolidados[chave]:
             consolidados[chave] = (data_item, item)
 
     saida = [registro for _, registro in consolidados.values()]
@@ -317,6 +278,36 @@ with sync_playwright() as p:
             botao.click()
             page.wait_for_timeout(6000)
 
+            # 🏛️ CAPTURA EXATA DO NOME DA INSTITUIÇÃO NA PÁGINA (SEM CORTES)
+            nome_instituicao_web = ""
+            try:
+                soup = BeautifulSoup(page.content(), "html.parser")
+                linhas_tela = [l.strip() for l in soup.get_text(separator="\n").splitlines() if l.strip()]
+                for idx, linha in enumerate(linhas_tela):
+                    if "INSTITUIÇÃO:" in linha.upper() or "UNIDADE ESCOLAR:" in linha.upper():
+                        # Pega o que está após os dois pontos
+                        partes = re.split(r":", linha, maxsplit=1)
+                        candidato = partes[-1].strip() if len(partes) > 1 else ""
+                        
+                        # Se estiver na linha imediatamente de baixo
+                        if not candidato and idx + 1 < len(linhas_tela):
+                            candidato = linhas_tela[idx + 1].strip()
+                            
+                        # Limpa prefixos de números e remove Mantenedora/CNPJ
+                        candidato = re.sub(r"^\d+\s*[-–]?\s*", "", candidato).strip()
+                        candidato = re.split(r"MANTENEDORA|CNPJ|MUNIC[ÍI]PIO|TIPO", candidato, flags=re.IGNORECASE).strip()
+                        
+                        if len(candidato) > 3 and not candidato.isdigit():
+                            nome_instituicao_web = re.sub(r"\s+", " ", candidato).strip(" -–:")
+                            break
+            except Exception as e_web:
+                print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}")
+
+            if not nome_instituicao_web:
+                nome_instituicao_web = f"Instituição Cód. {cod}"
+
+            print(f"  🏛️ Nome Oficial Extraído da Página: {nome_instituicao_web}", flush=True)
+
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
             if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
                 print("  ℹ️ Instituição sem atos cadastrados/impressão. Pulando...")
@@ -341,7 +332,9 @@ with sync_playwright() as p:
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
                 print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
-                atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod)
+                
+                # Passa o nome íntegro da página web para consolidar com os atos do PDF
+                atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web)
                 print(f"  🔍 Atos consolidados e validados: {len(atos)}")
 
                 if atos:
