@@ -31,21 +31,9 @@ else:
   ID_INSTITUICAO_TESTE = 96
   codigos = [ID_INSTITUICAO_TESTE]
 
-# ==============================================================================
-# 👇 CONTROLE DE LOTES (ESCOLHA 1, 2 OU 3 AQUI)
-# ==============================================================================
-LOTE = 3  # 👈 Quando terminar o 1, mude para 2. Depois para 3.
-
-if LOTE == 1:
-  codigos = codigos[0:1200]  # Pega do 1 ao 1.200
-elif LOTE == 2:
-  codigos = codigos[1200:2400]  # Pega do 1.201 ao 2.400
-elif LOTE == 3:
-  codigos = codigos[2400:]  # Pega do 2.401 até o 3.567
-
 print(
-    f"🚀 Rodando LOTE {LOTE}: {len(codigos)} instituições selecionadas para"
-    " extração.\n",
+    f"🚀 Rodando extração direta: {len(codigos)} instituições selecionadas para"
+    " atualização.\n",
     flush=True,
 )
 
