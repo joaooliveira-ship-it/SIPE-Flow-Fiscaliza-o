@@ -21,19 +21,18 @@ URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_
 nome_arquivo_txt = "CÓDIGOS QUE IMPORTAM.txt"
 codigos = []
 if os.path.exists(nome_arquivo_txt):
-  with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
-    for linha in f:
-      for n in re.findall(r"\b\d+\b", linha):
-        cod = int(n)
-        if cod not in codigos:
-          codigos.append(cod)
+    with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
+        for linha in f:
+            for n in re.findall(r"\b\d+\b", linha):
+                cod = int(n)
+                if cod not in codigos:
+                    codigos.append(cod)
 else:
-  ID_INSTITUICAO_TESTE = 96
-  codigos = [ID_INSTITUICAO_TESTE]
+    ID_INSTITUICAO_TESTE = 96
+    codigos = [ID_INSTITUICAO_TESTE]
 
 print(
-    f"🚀 Rodando extração direta: {len(codigos)} instituições selecionadas para"
-    " atualização.\n",
+    f"🚀 Rodando extração direta: {len(codigos)} instituições selecionadas para atualização.\n",
     flush=True,
 )
 
@@ -109,8 +108,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod):
         print(f"  ❌ Erro ao ler PDF: {e}", flush=True)
         return []
 
- # 👇👇👇 COLE O BLOCO NOVO AQUI (DO 'nome_instituicao' ATÉ O 'print'): 👇👇👇
-   nome_instituicao = f"Instituição Cód. {cod}"
+    nome_instituicao = f"Instituição Cód. {cod}"
     municipio_sede = "CUIABÁ"
 
     # 1. Pega exclusivamente a linha do campo "Instituição:"
