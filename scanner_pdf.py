@@ -18,10 +18,17 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# Leitura dos códigos do arquivo TXT
+# Leitura dos códigos (parâmetro específico ou arquivo TXT)
+cod_env = (os.environ.get("CODIGO_ESCOLA") or "").strip()
 nome_arquivo_txt = "CÓDIGOS QUE IMPORTAM.txt"
 codigos = []
-if os.path.exists(nome_arquivo_txt):
+
+if cod_env and cod_env.upper() != "TODAS":
+    for n in re.findall(r"\b\d+\b", cod_env):
+        cod = int(n)
+        if cod not in codigos:
+            codigos.append(cod)
+elif os.path.exists(nome_arquivo_txt):
     with open(nome_arquivo_txt, "r", encoding="utf-8", errors="ignore") as f:
         for linha in f:
             for n in re.findall(r"\b\d+\b", linha):
