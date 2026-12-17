@@ -18,7 +18,7 @@ def normalizar(txt):
 # URL do Webhook do Google Apps Script
 URL_PLANILHA = os.environ.get("URL_GOOGLE_PLANILHA") or os.environ.get("WEBHOOK_DOCS_URL") or ""
 
-# Leitura dos códigos (parâmetro específico ou arquivo TXT)
+# Leitura dos códigos (suporta variável de ambiente CODIGO_ESCOLA ou o arquivo TXT)
 cod_env = (os.environ.get("CODIGO_ESCOLA") or "").strip()
 nome_arquivo_txt = "CÓDIGOS QUE IMPORTAM.txt"
 codigos = []
@@ -279,6 +279,7 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
             # Curso novo que só possui ato NÃO AUTORIZADO
             _, _, reg_na = nao_autorizados[chave]
             saida.append(reg_na)
+
     for s in saida:
         s.pop("_dt_fim", None)
 
@@ -286,47 +287,61 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
 
 
 # ==============================================================================
-# 3. NAVEGAÇÃO E ACIONAMENTO
+# 3. NAVEGAÇÃO E ACIONAMENTO COM RECONEXÃO AUTOMÁTICA (2 TENTATIVAS) E DISFARCE REAL
 # ==============================================================================
 with sync_playwright() as p:
     browser = p.chromium.launch(
         headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+        args=[
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-blink-features=AutomationControlled"
+        ]
+    )
+
+    context = browser.new_context(
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        viewport={"width": 1366, "height": 768},
+        accept_downloads=True
     )
 
     for i, cod in enumerate(codigos, start=1):
         url = f"http://sigeduca.seduc.mt.gov.br/cee/wmceeinfinstensino.aspx?{cod}"
-        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...")
+        print(f"[{i}/{len(codigos)}] Consultando instituição {cod}...", flush=True)
 
-        page = browser.new_page(accept_downloads=True)
+        sucesso_nav = False
+        page = None
+
+        for tentativa in range(1, 3):
+            page = context.new_page()
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                time.sleep(2)
+
+                botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
+                botao.wait_for(state="attached", timeout=15000)
+
+                print(f"  👉 Abrindo aba de Atos da instituição (duplo clique) [tentativa {tentativa}/2]...", flush=True)
+                botao.click(force=True)
+                time.sleep(1.5)
+                botao.click(force=True)
+                page.wait_for_timeout(6000)
+
+                sucesso_nav = True
+                break
+            except Exception as e_retry:
+                page.close()
+                if tentativa < 2:
+                    print(f"  ⚠️ Tentativa {tentativa} falhou para escola {cod} ({e_retry}). Re-tentando em 3s...", flush=True)
+                    time.sleep(3)
+                else:
+                    print(f"  ❌ Falha após 2 tentativas na navegação da instituição {cod}: {e_retry}", flush=True)
+
+        if not sucesso_nav:
+            continue
 
         try:
-            sucesso_nav = False
-            for tentativa in range(1, 3):
-                try:
-                    page.goto(url, wait_until="domcontentloaded", timeout=25000)
-                    time.sleep(2)
-
-                    botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-                    botao.wait_for(state="visible", timeout=15000)
-                    print(f"  👉 Abrindo aba de Atos da instituição (duplo clique) [tentativa {tentativa}/2]...")
-                    botao.click()
-                    time.sleep(1.5)
-                    botao.click()
-                    page.wait_for_timeout(6000)
-                    sucesso_nav = True
-                    break
-                except Exception as e_retry:
-                    if tentativa < 2:
-                        print(f"  ⚠️ Tentativa {tentativa} falhou para escola {cod} ({e_retry}). Re-tentando em 3s...", flush=True)
-                        time.sleep(3)
-                    else:
-                        print(f"  ❌ Falha após 2 tentativas na navegação da instituição {cod}: {e_retry}", flush=True)
-
-            if not sucesso_nav:
-                page.close()
-                continue
-
             # 🏛️ CAPTURA DO NOME DA INSTITUIÇÃO BASEADA EXATAMENTE NO MODELO A25.txt
             nome_instituicao_web = ""
             try:
@@ -341,27 +356,26 @@ with sync_playwright() as p:
                             if idx + off < len(linhas_geral):
                                 cands.append(linhas_geral[idx + off].strip())
                         for c in cands:
-                          c_limpo = re.sub(r"^\d+\s*[-–]?\s*", "", c).strip()
-                          # ✅ Exige os dois pontos para ser o rótulo do formulário (Mantenedora:)
-                          partes_limpas = re.split(
-                              r"MUNIC[ÍI]PIO|CNPJ|MANTENEDORA\s*:",
-                              c_limpo,
-                              flags=re.IGNORECASE,
-                          )
-                          c_limpo = (
-                              partes_limpas[0].strip() if partes_limpas else ""
-                          )
-                          if (
-                              c_limpo
-                              and not c_limpo.isdigit()
-                              and len(c_limpo) > 3
-                          ):
-                            nome_instituicao_web = c_limpo
-                            break
+                            c_limpo = re.sub(r"^\d+\s*[-–]?\s*", "", c).strip()
+                            partes_limpas = re.split(
+                                r"MUNIC[ÍI]PIO|CNPJ|MANTENEDORA\s*:",
+                                c_limpo,
+                                flags=re.IGNORECASE,
+                            )
+                            c_limpo = (
+                                partes_limpas[0].strip() if partes_limpas else ""
+                            )
+                            if (
+                                c_limpo
+                                and not c_limpo.isdigit()
+                                and len(c_limpo) > 3
+                            ):
+                                nome_instituicao_web = c_limpo
+                                break
                         if nome_instituicao_web:
                             break
             except Exception as e_web:
-                print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}")
+                print(f"  ⚠️ Aviso ao ler nome na tela: {e_web}", flush=True)
 
             if not nome_instituicao_web:
                 nome_instituicao_web = f"Instituição Cód. {cod}"
@@ -373,10 +387,11 @@ with sync_playwright() as p:
 
             btn_pdf = page.locator("input[name*='BTNIMPRIMIR'], input[value*='IMPRIMIR']")
             if btn_pdf.count() == 0 or not btn_pdf.first.is_visible():
-                print("  ℹ️ Instituição sem atos cadastrados/impressão. Pulando...")
+                print("  ℹ️ Instituição sem atos cadastrados/impressão. Pulando...", flush=True)
+                page.close()
                 continue
 
-            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...")
+            print("  📄 Clicando em IMPRIMIR PDF e capturando relatório...", flush=True)
 
             conteudo_pdf_bytes = None
             try:
@@ -391,31 +406,31 @@ with sync_playwright() as p:
                         conteudo_pdf_bytes = f.read()
                     os.remove(caminho_pdf)
             except Exception:
-                print("  ⚠️ Download não disparado pelo sistema da SEDUC.")
+                print("  ⚠️ Download não disparado pelo sistema da SEDUC.", flush=True)
 
             if conteudo_pdf_bytes and len(conteudo_pdf_bytes) > 500 and conteudo_pdf_bytes.startswith(b"%PDF"):
-                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!")
+                print(f"  ✅ PDF capturado ({len(conteudo_pdf_bytes)} bytes)!", flush=True)
                 
-                # Passa o nome íntegro da página web para consolidar com os atos do PDF
                 atos = extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web)
-                print(f"  🔍 Atos consolidados e validados: {len(atos)}")
+                print(f"  🔍 Atos consolidados e validados: {len(atos)}", flush=True)
 
                 if atos:
-                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...")
+                    print(f"  📡 Enviando {len(atos)} linha(s) para a Planilha Docs...", flush=True)
                     payload = {"dados": atos}
                     resp = requests.post(URL_PLANILHA, json=payload, timeout=30)
-                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}")
+                    print(f"  ⭐ Status do Envio: HTTP {resp.status_code} - Resposta: {resp.text}", flush=True)
                 else:
-                    print("  ❌ Nenhum ato técnico atendeu aos filtros.")
+                    print("  ❌ Nenhum ato técnico atendeu aos filtros.", flush=True)
             else:
-                print("  ❌ Falha: Os bytes do PDF não foram recebidos.")
+                print("  ❌ Falha: Os bytes do PDF não foram recebidos.", flush=True)
 
         except Exception as e_geral:
-            print(f"  ❌ Falha no processamento: {e_geral}")
+            print(f"  ❌ Falha no processamento: {e_geral}", flush=True)
 
         finally:
             page.close()
 
+    context.close()
     browser.close()
 
-print("\n🎉 Teste finalizado com sucesso!")
+print("\n🎉 Teste finalizado com sucesso!", flush=True)
