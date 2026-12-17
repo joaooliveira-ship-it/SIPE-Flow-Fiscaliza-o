@@ -279,7 +279,6 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
             # Curso novo que só possui ato NÃO AUTORIZADO
             _, _, reg_na = nao_autorizados[chave]
             saida.append(reg_na)
-
     for s in saida:
         s.pop("_dt_fim", None)
 
@@ -302,16 +301,31 @@ with sync_playwright() as p:
         page = browser.new_page(accept_downloads=True)
 
         try:
-            page.goto(url, timeout=35000)
-            page.wait_for_load_state("domcontentloaded")
-            time.sleep(2)
+            sucesso_nav = False
+            for tentativa in range(1, 3):
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                    time.sleep(2)
 
-            botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
-            print("  👉 Abrindo aba de Atos da instituição (duplo clique)...")
-            botao.click()
-            time.sleep(1.5)
-            botao.click()
-            page.wait_for_timeout(6000)
+                    botao = page.locator("input[name='BTATOSDAINSTITUICAO']")
+                    botao.wait_for(state="visible", timeout=15000)
+                    print(f"  👉 Abrindo aba de Atos da instituição (duplo clique) [tentativa {tentativa}/2]...")
+                    botao.click()
+                    time.sleep(1.5)
+                    botao.click()
+                    page.wait_for_timeout(6000)
+                    sucesso_nav = True
+                    break
+                except Exception as e_retry:
+                    if tentativa < 2:
+                        print(f"  ⚠️ Tentativa {tentativa} falhou para escola {cod} ({e_retry}). Re-tentando em 3s...", flush=True)
+                        time.sleep(3)
+                    else:
+                        print(f"  ❌ Falha após 2 tentativas na navegação da instituição {cod}: {e_retry}", flush=True)
+
+            if not sucesso_nav:
+                page.close()
+                continue
 
             # 🏛️ CAPTURA DO NOME DA INSTITUIÇÃO BASEADA EXATAMENTE NO MODELO A25.txt
             nome_instituicao_web = ""
