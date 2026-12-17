@@ -230,8 +230,14 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
                 "_dt_fim": dt_fim_ref
             })
 
-    # Consolidação: ato mais recente por (MUNICÍPIO + CURSO)
-    consolidados = {}
+    # Consolidação inteligente por (MUNICÍPIO + CURSO):
+    # - Separa atos principais (AUTORIZADO, VENCIDO, etc.) de atos NÃO AUTORIZADO.
+    # - Um ato NÃO AUTORIZADO nunca substitui um ato principal (vigente ou vencido).
+    # - Se houver ato NÃO AUTORIZADO mais recente que o principal (tentativa de extensão/renovação),
+    #   ambos são enviados para que o NÃO AUTORIZADO seja registrado em uma nova linha na planilha.
+    principais = {}
+    nao_autorizados = {}
+
     for item in linhas_extraidas:
         chave = (normalizar(item["Municipio_Curso"]), normalizar(item["Curso"]))
         try:
@@ -239,13 +245,34 @@ def extrair_dados_do_pdf(conteudo_pdf_bytes, cod, nome_instituicao_web):
         except (TypeError, ValueError):
             data_item = datetime(1900, 1, 1)
 
-        if chave not in consolidados:
-            consolidados[chave] = (data_item, item)
-        # 🎯 CORREÇÃO DO ERRO: Compara data com a data [0] da tupla
-        elif data_item > consolidados[chave][0]:
-            consolidados[chave] = (data_item, item)
+        sit_norm = normalizar(item.get("Situacao", ""))
+        eh_nao_autorizado = "NAO AUTORIZADO" in sit_norm
+        destino = nao_autorizados if eh_nao_autorizado else principais
 
-    saida = [registro for _, registro in consolidados.values()]
+        if chave not in destino:
+            destino[chave] = (data_item, item["_dt_fim"], item)
+        else:
+            dt_atual, dt_fim_atual, _ = destino[chave]
+            if (data_item, item["_dt_fim"]) > (dt_atual, dt_fim_atual):
+                destino[chave] = (data_item, item["_dt_fim"], item)
+
+    saida = []
+    todas_chaves = list(dict.fromkeys(list(principais.keys()) + list(nao_autorizados.keys())))
+
+    for chave in todas_chaves:
+        if chave in principais:
+            dt_p, _, reg_p = principais[chave]
+            saida.append(reg_p)
+            if chave in nao_autorizados:
+                dt_na, _, reg_na = nao_autorizados[chave]
+                # Mantém o NÃO AUTORIZADO em nova linha se for mais recente (ou mesma data) que o principal
+                if dt_na >= dt_p:
+                    saida.append(reg_na)
+        elif chave in nao_autorizados:
+            # Curso novo que só possui ato NÃO AUTORIZADO
+            _, _, reg_na = nao_autorizados[chave]
+            saida.append(reg_na)
+
     for s in saida:
         s.pop("_dt_fim", None)
 
