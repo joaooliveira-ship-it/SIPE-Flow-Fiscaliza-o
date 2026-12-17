@@ -2,6 +2,11 @@ name: Robô Scanner de PDFs CEE-MT
 
 on:
   workflow_dispatch:
+    inputs:
+      codigo_escola:
+        description: 'Código da escola (ex: 3791) ou TODAS para ler o TXT'
+        required: false
+        default: 'TODAS'
 
 jobs:
   executar-scanner:
@@ -26,6 +31,7 @@ jobs:
       - name: Executar o Scanner de PDFs
         env:
           WEBHOOK_DOCS_URL: ${{ secrets.WEBHOOK_DOCS_URL }}
+          CODIGO_ESCOLA: ${{ github.event.inputs.codigo_escola }}
         run: |
           python scanner_pdf.py
 
